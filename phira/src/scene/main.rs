@@ -212,6 +212,78 @@ impl MainScene {
     }
 }
 
+/// 从 zip 文件导入资源包（本地导入与「传输码下载」共用）。
+///
+/// 先完整校验 info.yml / 9 张图 / 音频都能解码，全部通过后才落盘；
+/// 中途失败会删掉半成品目录，不会在资源包列表里留下坏条目。
+pub fn import_respack_from_zip(file: &str) -> Result<ResPackItem> {
+    let root = dir::respacks()?;
+    let dir = prpr::dir::Dir::new(&root)?;
+    let mut dir_id: Option<String> = None;
+    let item: Result<ResPackItem> = (|| {
+        let config = {
+            let mut zip = zip::ZipArchive::new(BufReader::new(File::open(file)?))?;
+            let config: ResPackInfo =
+                serde_yaml::from_reader(zip.by_name("info.yml").context("missing info.yml")?).context("invalid info.yml")?;
+            config.verify()?;
+            let mut buffer = Vec::new();
+            for name in [
+                "click.png",
+                "click_mh.png",
+                "drag.png",
+                "drag_mh.png",
+                "flick.png",
+                "flick_mh.png",
+                "hold.png",
+                "hold_mh.png",
+                "hit_fx.png",
+            ] {
+                let mut entry = zip.by_name(name).with_context(|| format!("missing file: {name}"))?;
+                buffer.clear();
+                entry.read_to_end(&mut buffer)?;
+                image::load_from_memory(&buffer).with_context(|| format!("failed to load image: {name}"))?;
+            }
+
+            for audio in ["click", "drag", "flick", "ending"] {
+                for ext in [".ogg", ".wav", ".mp3"] {
+                    let mut entry = match zip.by_name(format!("{audio}{ext}").as_str()) {
+                        Err(zip::result::ZipError::FileNotFound) => continue,
+                        Err(err) => return Err(err.into()),
+                        Ok(file) => file,
+                    };
+                    buffer.clear();
+                    entry.read_to_end(&mut buffer)?;
+                    AudioClip::new(mem::take(&mut buffer)).with_context(|| format!("failed to load audio: {audio}"))?;
+                    break;
+                }
+            }
+            config
+        };
+
+        let mut uuid = Uuid::new_v4();
+        while dir.exists(uuid.to_string())? {
+            uuid = Uuid::new_v4();
+        }
+        let id = uuid.to_string();
+        dir.create_dir_all(&id)?;
+        let dir = dir.open_dir(&id)?;
+        dir_id = Some(id.clone());
+        unzip_into(BufReader::new(File::open(file)?), &dir, false).context("failed to unzip")?;
+        get_data_mut().respacks.push(id.clone());
+        save_data()?;
+        Ok(ResPackItem::new(Some(format!("{root}/{id}").into()), config.name))
+    })();
+    match item {
+        Err(err) => {
+            if let Some(id) = &dir_id {
+                let _ = dir.remove_dir_all(id);
+            }
+            Err(err)
+        }
+        Ok(item) => Ok(item),
+    }
+}
+
 impl Scene for MainScene {
     fn on_result(&mut self, _tm: &mut TimeManager, result: Box<dyn Any>) -> Result<()> {
         self.pages.last_mut().unwrap().on_result(result, &mut self.state)
@@ -457,76 +529,13 @@ impl Scene for MainScene {
                         }
                     };
                 }
-                "_import_respack" => {
-                    let root = dir::respacks()?;
-                    let dir = prpr::dir::Dir::new(&root)?;
-                    let mut dir_id: Option<String> = None;
-                    let item: Result<ResPackItem> = (|| {
-                        let config = {
-                            let mut zip = zip::ZipArchive::new(BufReader::new(File::open(&file)?))?;
-                            let config: ResPackInfo =
-                                serde_yaml::from_reader(zip.by_name("info.yml").context("missing info.yml")?).context("invalid info.yml")?;
-                            config.verify()?;
-                            let mut buffer = Vec::new();
-                            for file in [
-                                "click.png",
-                                "click_mh.png",
-                                "drag.png",
-                                "drag_mh.png",
-                                "flick.png",
-                                "flick_mh.png",
-                                "hold.png",
-                                "hold_mh.png",
-                                "hit_fx.png",
-                            ] {
-                                let mut entry = zip.by_name(file).with_context(|| format!("missing file: {file}"))?;
-                                buffer.clear();
-                                entry.read_to_end(&mut buffer)?;
-                                image::load_from_memory(&buffer).with_context(|| format!("failed to load image: {file}"))?;
-                            }
-
-                            for audio in ["click", "drag", "flick", "ending"] {
-                                for ext in [".ogg", ".wav", ".mp3"] {
-                                    let mut entry = match zip.by_name(format!("{audio}{ext}").as_str()) {
-                                        Err(zip::result::ZipError::FileNotFound) => continue,
-                                        Err(err) => return Err(err.into()),
-                                        Ok(file) => file,
-                                    };
-                                    buffer.clear();
-                                    entry.read_to_end(&mut buffer)?;
-                                    AudioClip::new(mem::take(&mut buffer)).with_context(|| format!("failed to load audio: {audio}"))?;
-                                    break;
-                                }
-                            }
-                            config
-                        };
-
-                        let mut uuid = Uuid::new_v4();
-                        while dir.exists(uuid.to_string())? {
-                            uuid = Uuid::new_v4();
-                        }
-                        let id = uuid.to_string();
-                        dir.create_dir_all(&id)?;
-                        let dir = dir.open_dir(&id)?;
-                        dir_id = Some(id.clone());
-                        unzip_into(BufReader::new(File::open(file)?), &dir, false).context("failed to unzip")?;
-                        get_data_mut().respacks.push(id.clone());
-                        save_data()?;
-                        Ok(ResPackItem::new(Some(format!("{root}/{id}").into()), config.name))
-                    })();
-                    match item {
-                        Err(err) => {
-                            show_error(err.context(itl!("import-respack-failed")));
-                            if let Some(id) = &dir_id {
-                                dir.remove_dir_all(id)?;
-                            }
-                        }
-                        Ok(item) => {
-                            RESPACK_ITEM.with(|it| *it.borrow_mut() = Some(item));
-                            show_message(itl!("import-respack-success"));
-                        }
+                "_import_respack" => match import_respack_from_zip(&file) {
+                    Err(err) => show_error(err.context(itl!("import-respack-failed"))),
+                    Ok(item) => {
+                        RESPACK_ITEM.with(|it| *it.borrow_mut() = Some(item));
+                        show_message(itl!("import-respack-success"));
                     }
-                }
+                },
                 _ => return_file(id, file),
             }
         }

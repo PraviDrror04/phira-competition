@@ -26,7 +26,7 @@ use std::cell::RefCell;
 pub const SERVER: &str = "http://114.55.13.23:3000";
 
 /// 全局复用的 HTTP 客户端（避免每次请求重建连接池 / 初始化 TLS）
-static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
+pub static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()

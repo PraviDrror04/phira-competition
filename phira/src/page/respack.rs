@@ -1,6 +1,7 @@
 prpr_l10n::tl_file!("respack");
 
 use super::{
+    competition::{CLIENT, SERVER},
     library::{request_export, resolve_export, take_export},
     Page, SharedState,
 };
@@ -8,16 +9,18 @@ use crate::{
     dir, get_data, get_data_mut,
     icons::Icons,
     save_data,
-    scene::{compress_folder, confirm_delete, MainScene},
+    scene::{compress_folder, confirm_delete, import_respack_from_zip, MainScene},
 };
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use macroquad::prelude::*;
 use prpr::{
     core::{NoteStyle, ParticleEmitter, ResPackInfo, ResourcePack},
     ext::{create_audio_manger, poll_future, semi_black, semi_white, LocalTask, RectExt, SafeTexture, ScaleType},
-    scene::{request_file, show_error, show_message},
+    scene::{request_file, request_input, return_input, show_error, show_message, take_input},
+    task::Task,
     ui::{DRectButton, Dialog, Scroll, Ui},
 };
+use inputbox::InputBox;
 use sasa::{AudioManager, PlaySfxParams, Sfx};
 use serde_yaml::Error;
 use std::{
@@ -74,10 +77,52 @@ impl ResPackItem {
     }
 }
 
+impl ResPackPage {
+    /// 按传输码从比赛服务器拉取资源包（服务器上预先放好，码由裁判提供）
+    fn start_transfer(&mut self, code: String) {
+        if code.is_empty() {
+            show_error(anyhow!("传输码不能为空"));
+            return;
+        }
+        self.transfer_task = Some(Task::new(async move {
+            let url = format!("{SERVER}/api/respack/{code}/file");
+            let resp = CLIENT.get(&url).send().await.map_err(|e| anyhow!("网络错误: {e}"))?;
+            if !resp.status().is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                let body: String = body.trim().chars().take(160).collect();
+                return Err(anyhow!("传输码 {code} 无效或资源包已下线：{body}"));
+            }
+            let bytes = resp.bytes().await.map_err(|e| anyhow!("下载失败: {e}"))?;
+            Ok((code, bytes.to_vec()))
+        }));
+    }
+
+    fn finish_transfer(&mut self, code: &str, bytes: Vec<u8>) -> Result<()> {
+        let dir = crate::dir::cache()?;
+        let path = format!("{dir}/respack-{code}.zip");
+        std::fs::write(&path, &bytes)?;
+        let result = import_respack_from_zip(&path);
+        let _ = std::fs::remove_file(&path);
+        let item = result.map_err(|err| err.context("资源包导入失败"))?;
+        let name = item.name.clone();
+        self.items.push(item);
+        let index = self.items.len() - 1;
+        self.index = index;
+        get_data_mut().respack_id = index;
+        save_data()?;
+        self.items[index].load();
+        show_message(format!("已下载并启用资源包：{name}")).ok();
+        Ok(())
+    }
+}
+
 pub struct ResPackPage {
     audio: AudioManager,
     items: Vec<ResPackItem>,
     import_btn: DRectButton,
+    transfer_btn: DRectButton,
+    /// 传输码下载任务：(传输码, 资源包 zip 字节)
+    transfer_task: Option<Task<Result<(String, Vec<u8>)>>>,
     btns_scroll: Scroll,
     index: usize,
 
@@ -148,6 +193,8 @@ impl ResPackPage {
             audio: create_audio_manger(&get_data().config)?,
             items,
             import_btn: DRectButton::new(),
+            transfer_btn: DRectButton::new(),
+            transfer_task: None,
             btns_scroll: Scroll::new(),
             index,
 
@@ -180,6 +227,17 @@ impl Page for ResPackPage {
         }
         if self.import_btn.touch(touch, t) {
             request_file("_import_respack");
+            return Ok(true);
+        }
+        if self.transfer_btn.touch(touch, t) {
+            if self.transfer_task.is_some() {
+                show_message("正在下载资源包，请稍候").error();
+            } else {
+                request_input(
+                    "respack_transfer",
+                    InputBox::new().title("资源传输").prompt("输入传输码（由比赛裁判提供）"),
+                );
+            }
             return Ok(true);
         }
         if self.items[self.index].load_task.is_none() {
@@ -223,6 +281,26 @@ impl Page for ResPackPage {
 
     fn update(&mut self, s: &mut SharedState) -> Result<()> {
         let t = s.t;
+        if let Some((id, text)) = take_input() {
+            if id == "respack_transfer" {
+                self.start_transfer(text.trim().to_uppercase());
+            } else {
+                return_input(id, text);
+            }
+        }
+        if let Some(task) = &mut self.transfer_task {
+            if let Some(res) = task.take() {
+                self.transfer_task = None;
+                match res {
+                    Err(err) => show_error(err),
+                    Ok((code, bytes)) => {
+                        if let Err(err) = self.finish_transfer(&code, bytes) {
+                            show_error(err);
+                        }
+                    }
+                }
+            }
+        }
         self.btns_scroll.update(t);
         let item = &mut self.items[self.index];
         if let Some(task) = &mut item.load_task {
@@ -332,6 +410,10 @@ impl Page for ResPackPage {
                     ui.dy(r.h + pad);
                     h += r.h + pad;
                 }
+                let transfer_label = if self.transfer_task.is_some() { "下载中…" } else { "传输码" };
+                self.transfer_btn.render_text(ui, r, t, transfer_label, 0.62, false);
+                ui.dy(r.h + pad);
+                h += r.h + pad;
                 self.import_btn.render_text(ui, r, t, "+", 0.8, false);
                 ui.dy(r.h + pad);
                 h += r.h + pad;
