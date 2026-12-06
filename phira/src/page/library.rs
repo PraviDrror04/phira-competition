@@ -538,7 +538,7 @@ fn present_export_picker(path: String) {
     picker.setDelegate(Some(ProtocolObject::from_ref(&*dlg_obj)));
     DELEGATE.with(|it| *it.borrow_mut() = Some(dlg_obj));
 
-    if let Some(controller) = inputbox::backend::IOS::get_top_view_controller(mtm) {
+    if let Some(controller) = prpr::scene::ios_top_view_controller() {
         controller.presentViewController_animated_completion(&picker, true, None);
     } else {
         show_error(Error::msg("Failed to present export dialog"));

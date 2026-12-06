@@ -80,3 +80,9 @@ strip = true
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# inputbox 0.1.5 的 iOS 实现只从 UIScene 里取 key window，而 Phira 用的是
+# iOS 13 之前的传统 AppDelegate 生命周期（Info.plist 无 UIApplicationSceneManifest），
+# connectedScenes 为空 → 取不到窗口 → 导入/输入对话框全部失效。这里改为本地修补版。
+[patch.crates-io]
+inputbox = { path = "deps/inputbox" }

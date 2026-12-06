@@ -1854,8 +1854,6 @@ dependencies = [
 [[package]]
 name = "inputbox"
 version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ba22626ab6b93179565f33d6b48ff19e1919bb0539c642f71f18f36ef321d49"
 dependencies = [
  "block2",
  "cfg-if",

@@ -156,6 +156,29 @@ pub static INPUT_CANCELLED: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(not(target_arch = "wasm32"))]
 pub static CHOSEN_FILE: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
 
+/// iOS: 取得用于弹出系统对话框（文件选择器 / 导出面板）的视图控制器。
+///
+/// miniquad 用的是 iOS 13 之前的传统 AppDelegate 生命周期（Info.plist 里没有
+/// `UIApplicationSceneManifest`），此时 `UIApplication.connectedScenes` 为空，
+/// 只按 scene 查找会一律拿不到窗口 —— 表现就是「点导入没反应 / 闪退」。
+/// 因此这里在常规查询失败后，直接回退到 miniquad 自己创建的根视图控制器。
+#[cfg(target_os = "ios")]
+pub fn ios_top_view_controller() -> Option<objc2::rc::Retained<objc2_ui_kit::UIViewController>> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    if let Some(vc) = inputbox::backend::IOS::get_top_view_controller(mtm) {
+        return Some(vc);
+    }
+    unsafe {
+        let ptr = *miniquad::native::ios::VIEW_CTRL_OBJ.lock().unwrap()
+            as *mut objc2_ui_kit::UIViewController;
+        if ptr.is_null() {
+            None
+        } else {
+            objc2::rc::Retained::retain(ptr)
+        }
+    }
+}
+
 fn show_inputbox(config: InputBox, backend: &dyn Backend) {
     let result = config.show_with_async(backend, |result| match result {
         Ok(Some(text)) => {
@@ -313,9 +336,15 @@ pub fn request_file(id: impl Into<String>) {
             picker.setDelegate(Some(ProtocolObject::from_ref(&*dlg_obj)));
             DELEGATE.with(|it| *it.borrow_mut() = Some(dlg_obj));
 
-            inputbox::backend::IOS::get_top_view_controller(mtm)
-                .unwrap()
-                .presentViewController_animated_completion(&picker, true, None);
+            match ios_top_view_controller() {
+                Some(controller) => {
+                    controller.presentViewController_animated_completion(&picker, true, None)
+                }
+                None => {
+                    *CHOSEN_FILE.lock().unwrap() = (None, None);
+                    show_error(Error::msg("Failed to present file picker"));
+                }
+            }
         } else if #[cfg(target_env = "ohos")] {
             miniquad::native::call_request_callback(format!(r#"{{"action": "chooseFile", "isPhoto": {}}}"#, is_photo));
         } else { // desktop
