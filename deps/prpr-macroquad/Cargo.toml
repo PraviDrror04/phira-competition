@@ -12,7 +12,10 @@ Simple and easy to use graphics library
 readme="README.md"
 
 [target.'cfg(not(target_env = "ohos"))'.features]
-audio = ["quad-snd"]
+# 比赛版：quad-snd 的 quad-alsa-sys 与 sasa/cpal 的 alsa-sys 在依赖解析阶段冲突
+# （两者都 links = "alsa"），而 Phira 的音频走 sasa，不使用 macroquad 的 audio，
+# 因此这里不引入 quad-snd。
+audio = []
 log-rs = ["log"]
 default = ["audio"]
 
@@ -35,7 +38,6 @@ macroquad_macro = { version = "0.1.7", path = "macroquad_macro" }
 fontdue = "0.9"
 bumpalo = "3.18"
 log = { version = "0.4", optional = true }
-quad-snd = { version = "0.2", optional = true }
 
 [dev-dependencies]
 macroquad-particles = { path = "./particles" }
