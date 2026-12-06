@@ -1,12 +1,10 @@
 inner.rs
 
 /target
-/assets/font.ttf
 /cache
 /data
 /.cargo
 /config.txt
-/assets/background.jpg
 /assets/res
 /monitor-config.yml
 /.vscode

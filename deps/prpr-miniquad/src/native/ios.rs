@@ -371,6 +371,26 @@ pub fn define_app_delegate() -> *const Class {
 }
 
 pub fn load_file<F: Fn(crate::fs::Response) + 'static>(path: &str, on_loaded: F) {
+    // Phira 把资源以「文件夹引用」的方式打进 Phira.app/assets/，而 NSBundle 的
+    // pathForResource:ofType: 只在 bundle 根目录下查找、且不递归子目录，
+    // 于是 "font.ttf" / "respack/info.yml" 这类路径永远找不到，启动直接失败（黑屏）。
+    // 这里先按真实路径读文件，命中就不必再走 NSBundle。
+    {
+        let mut candidates = vec![std::path::PathBuf::from(path)];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("assets").join(path));
+                candidates.push(dir.join(path));
+            }
+        }
+        for candidate in &candidates {
+            if let Ok(bytes) = std::fs::read(candidate) {
+                on_loaded(Ok(bytes));
+                return;
+            }
+        }
+    }
+
     let path = std::path::Path::new(&path);
     let path_without_extension = path.with_extension("");
     let path_without_extension = path_without_extension.to_str().unwrap();
