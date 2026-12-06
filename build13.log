@@ -1,0 +1,558 @@
+    Building arm64-v8a (aarch64-linux-android)
+warning: D:\phira-deps\prpr-macroquad\Cargo.toml: unused manifest key: target.cfg(not(target_env = "ohos")).features
+   Compiling miniquad v0.3.15 (D:\phira-deps\prpr-miniquad)
+warning: method `render_mono` is never used
+  --> D:\phira-deps\sasa\src\mixer.rs:33:12
+   |
+15 | impl Mixer {
+   | ---------- method in this implementation
+...
+33 |     pub fn render_mono(&mut self, data: &mut [f32]) {
+   |            ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `sasa` (lib) generated 1 warning
+warning: variable does not need to be mutable
+    --> D:\phira-deps\prpr-miniquad\src\graphics.rs:1575:17
+     |
+1575 |             let mut cache = buffer_cache
+     |                 ----^^^^^
+     |                 |
+     |                 help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> D:\phira-deps\prpr-miniquad\src\graphics.rs:1606:17
+     |
+1606 |             let mut buffer_data = &mut buffer_cache
+     |                 ----^^^^^^^^^^^
+     |                 |
+     |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> D:\phira-deps\prpr-miniquad\src\graphics.rs:1664:13
+     |
+1664 |         let mut pipeline = &mut ctx.pipelines[self.0];
+     |             ----^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: unused variable: `env`
+   --> D:\phira-deps\prpr-miniquad\src\native\android.rs:536:5
+    |
+536 |     env: *mut ndk_sys::JNIEnv,
+    |     ^^^ help: if this is intentional, prefix it with an underscore: `_env`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling macroquad v0.3.25 (D:\phira-deps\prpr-macroquad)
+warning: unexpected `cfg` condition value: `log-rs`
+   --> D:\phira-deps\prpr-macroquad\src\lib.rs:134:11
+    |
+134 | #[cfg(not(feature = "log-rs"))]
+    |           ^^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `log` and `quad-snd`
+    = help: consider adding `log-rs` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: unexpected `cfg` condition value: `log-rs`
+   --> D:\phira-deps\prpr-macroquad\src\lib.rs:139:7
+    |
+139 | #[cfg(feature = "log-rs")]
+    |       ^^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `log` and `quad-snd`
+    = help: consider adding `log-rs` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `audio`
+ --> D:\phira-deps\prpr-macroquad\src\audio.rs:6:11
+  |
+6 | #[cfg(all(feature = "audio"))]
+  |           ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `log` and `quad-snd`
+  = help: consider adding `audio` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `audio`
+ --> D:\phira-deps\prpr-macroquad\src\audio.rs:9:11
+  |
+9 | #[cfg(all(feature = "audio"))]
+  |           ^^^^^^^^^^^^^^^^^
+  |
+  = note: expected values for `feature` are: `log` and `quad-snd`
+  = help: consider adding `audio` as a feature in `Cargo.toml`
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `audio`
+  --> D:\phira-deps\prpr-macroquad\src\audio.rs:12:11
+   |
+12 | #[cfg(not(feature = "audio"))]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `log` and `quad-snd`
+   = help: consider adding `audio` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `audio`
+  --> D:\phira-deps\prpr-macroquad\src\audio.rs:51:11
+   |
+51 | #[cfg(not(feature = "audio"))]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `log` and `quad-snd`
+   = help: consider adding `audio` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition value: `audio`
+  --> D:\phira-deps\prpr-macroquad\src\audio.rs:54:11
+   |
+54 | #[cfg(not(feature = "audio"))]
+   |           ^^^^^^^^^^^^^^^^^
+   |
+   = note: expected values for `feature` are: `log` and `quad-snd`
+   = help: consider adding `audio` as a feature in `Cargo.toml`
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unused import: `std::path::Path`
+ --> D:\phira-deps\prpr-macroquad\src\file.rs:3:5
+  |
+3 | use std::path::Path;
+  |     ^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unexpected `cfg` condition name: `one_screenshot`
+   --> D:\phira-deps\prpr-macroquad\src\lib.rs:192:11
+    |
+192 |     #[cfg(one_screenshot)]
+    |           ^^^^^^^^^^^^^^
+    |
+    = help: expected names are: `docsrs`, `feature`, and `test` and 31 more
+    = help: consider using a Cargo feature instead
+    = help: or consider adding in `Cargo.toml` the `check-cfg` lint config for the lint:
+             [lints.rust]
+             unexpected_cfgs = { level = "warn", check-cfg = ['cfg(one_screenshot)'] }
+    = help: or consider adding `println!("cargo::rustc-check-cfg=cfg(one_screenshot)");` to the top of the `build.rs`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition name: `one_screenshot`
+   --> D:\phira-deps\prpr-macroquad\src\lib.rs:316:19
+    |
+316 |             #[cfg(one_screenshot)]
+    |                   ^^^^^^^^^^^^^^
+    |
+    = help: consider using a Cargo feature instead
+    = help: or consider adding in `Cargo.toml` the `check-cfg` lint config for the lint:
+             [lints.rust]
+             unexpected_cfgs = { level = "warn", check-cfg = ['cfg(one_screenshot)'] }
+    = help: or consider adding `println!("cargo::rustc-check-cfg=cfg(one_screenshot)");` to the top of the `build.rs`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: unexpected `cfg` condition name: `one_screenshot`
+   --> D:\phira-deps\prpr-macroquad\src\lib.rs:345:15
+    |
+345 |         #[cfg(one_screenshot)]
+    |               ^^^^^^^^^^^^^^
+    |
+    = help: consider using a Cargo feature instead
+    = help: or consider adding in `Cargo.toml` the `check-cfg` lint config for the lint:
+             [lints.rust]
+             unexpected_cfgs = { level = "warn", check-cfg = ['cfg(one_screenshot)'] }
+    = help: or consider adding `println!("cargo::rustc-check-cfg=cfg(one_screenshot)");` to the top of the `build.rs`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+
+warning: variable does not need to be mutable
+   --> D:\phira-deps\prpr-macroquad\src\ui.rs:453:13
+    |
+453 |         let mut scroll = &mut self.window.cursor.scroll;
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> D:\phira-deps\prpr-macroquad\src\telemetry.rs:233:13
+    |
+233 |         let mut query = self.queries.get_mut(&name).unwrap();
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: struct `Uniforms` is never constructed
+   --> D:\phira-deps\prpr-macroquad\src\quad_gl.rs:174:16
+    |
+174 |     pub struct Uniforms {}
+    |                ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `is_loaded` and `delete` are never used
+  --> D:\phira-deps\prpr-macroquad\src\audio.rs:43:16
+   |
+32 |     impl Sound {
+   |     ---------- methods in this implementation
+...
+43 |         pub fn is_loaded(&self) -> bool {
+   |                ^^^^^^^^^
+...
+47 |         pub fn delete(&self, _ctx: &AudioContext) {}
+   |                ^^^^^^
+
+warning: field `alignment` is never read
+   --> D:\phira-deps\prpr-macroquad\src\ui\render\painter.rs:529:9
+    |
+527 | pub struct LabelParams {
+    |            ----------- field in this struct
+528 |     pub color: Color,
+529 |     pub alignment: Alignment,
+    |         ^^^^^^^^^
+    |
+    = note: `LabelParams` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `dragging_x` is never read
+  --> D:\phira-deps\prpr-macroquad\src\ui\cursor.rs:11:9
+   |
+ 9 | pub struct Scroll {
+   |            ------ field in this struct
+10 |     pub scroll: Vec2,
+11 |     pub dragging_x: bool,
+   |         ^^^^^^^^^^
+   |
+   = note: `Scroll` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: trait `NodeTyped` is never used
+  --> D:\phira-deps\prpr-macroquad\src\experimental\scene.rs:15:7
+   |
+15 | trait NodeTyped<T> {
+   |       ^^^^^^^^^
+
+warning: creating a mutable reference to mutable static
+   --> D:\phira-deps\prpr-macroquad\src\lib.rs:423:14
+    |
+423 |     unsafe { CONTEXT.as_mut().unwrap_or_else(|| panic!()) }
+    |              ^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: `#[warn(static_mut_refs)]` (part of `#[warn(rust_2024_compatibility)]`) on by default
+
+warning: creating a mutable reference to mutable static
+   --> D:\phira-deps\prpr-macroquad\src\lib.rs:664:48
+    |
+664 |                 if let Some(future) = unsafe { MAIN_FUTURE.as_mut() } {
+    |                                                ^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> D:\phira-deps\prpr-macroquad\src\ui.rs:719:9
+    |
+719 |         &mut self,
+    |         ^^^^^^^^^ the lifetime is elided here
+...
+726 |     ) -> WindowContext {
+    |          ^^^^^^^^^^^^^ the same lifetime is hidden here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+    = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+    |
+726 |     ) -> WindowContext<'_> {
+    |                       ++++
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> D:\phira-deps\prpr-macroquad\src\ui.rs:814:31
+    |
+814 |     pub(crate) fn begin_modal(&mut self, id: Id, position: Vec2, size: Vec2) -> WindowContext {
+    |                               ^^^^^^^^^ the lifetime is elided here             ^^^^^^^^^^^^^ the same lifetime is hidden here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: use `'_` for type paths
+    |
+814 |     pub(crate) fn begin_modal(&mut self, id: Id, position: Vec2, size: Vec2) -> WindowContext<'_> {
+    |                                                                                              ++++
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> D:\phira-deps\prpr-macroquad\src\ui.rs:871:45
+    |
+871 |     pub(crate) fn get_active_window_context(&mut self) -> WindowContext {
+    |                                             ^^^^^^^^^     ^^^^^^^^^^^^^ the same lifetime is hidden here
+    |                                             |
+    |                                             the lifetime is elided here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: use `'_` for type paths
+    |
+871 |     pub(crate) fn get_active_window_context(&mut self) -> WindowContext<'_> {
+    |                                                                        ++++
+
+warning: for loop over a `&Option`. This is more readably written as an `if let` statement
+   --> D:\phira-deps\prpr-macroquad\src\ui.rs:974:23
+    |
+974 |         for window in &self.modal {
+    |                       ^^^^^^^^^^^
+    |
+    = note: `#[warn(for_loops_over_fallibles)]` on by default
+help: to check pattern in a loop use `while let`
+    |
+974 -         for window in &self.modal {
+974 +         while let Some(window) = &self.modal {
+    |
+help: consider using `if let` to clear intent
+    |
+974 -         for window in &self.modal {
+974 +         if let Some(window) = &self.modal {
+    |
+
+warning: for loop over a `&mut Option`. This is more readably written as an `if let` statement
+    --> D:\phira-deps\prpr-macroquad\src\ui.rs:1070:23
+     |
+1070 |         for window in &mut self.modal {
+     |                       ^^^^^^^^^^^^^^^
+     |
+help: to check pattern in a loop use `while let`
+     |
+1070 -         for window in &mut self.modal {
+1070 +         while let Some(window) = &mut self.modal {
+     |
+help: consider using `if let` to clear intent
+     |
+1070 -         for window in &mut self.modal {
+1070 +         if let Some(window) = &mut self.modal {
+     |
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+    --> D:\phira-deps\prpr-macroquad\src\ui.rs:1147:19
+     |
+1147 |     pub fn canvas(&mut self) -> DrawCanvas {
+     |                   ^^^^^^^^^     ^^^^^^^^^^ the same lifetime is hidden here
+     |                   |
+     |                   the lifetime is elided here
+     |
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: use `'_` for type paths
+     |
+1147 |     pub fn canvas(&mut self) -> DrawCanvas<'_> {
+     |                                           ++++
+
+warning: creating a shared reference to mutable static
+  --> D:\phira-deps\prpr-macroquad\src\experimental\collections\storage.rs:32:12
+   |
+32 |         if STORAGE.is_none() {
+   |            ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+
+warning: creating a mutable reference to mutable static
+  --> D:\phira-deps\prpr-macroquad\src\experimental\collections\storage.rs:36:9
+   |
+36 | /         STORAGE
+37 | |             .as_mut()
+   | |_____________________^ mutable reference to mutable static
+   |
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+
+warning: creating a shared reference to mutable static
+  --> D:\phira-deps\prpr-macroquad\src\experimental\collections\storage.rs:53:12
+   |
+53 |         if STORAGE.is_none() {
+   |            ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+
+warning: creating a mutable reference to mutable static
+  --> D:\phira-deps\prpr-macroquad\src\experimental\collections\storage.rs:57:9
+   |
+57 |         STORAGE.as_mut().unwrap().get(&TypeId::of::<T>()).as_ref()
+   |         ^^^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+
+warning: creating a shared reference to mutable static
+  --> D:\phira-deps\prpr-macroquad\src\experimental\collections\storage.rs:69:12
+   |
+69 |         if STORAGE.is_none() {
+   |            ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+
+warning: creating a mutable reference to mutable static
+  --> D:\phira-deps\prpr-macroquad\src\experimental\collections\storage.rs:73:9
+   |
+73 |         STORAGE.as_mut().unwrap().get(&TypeId::of::<T>()).as_ref()
+   |         ^^^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> D:\phira-deps\prpr-macroquad\src\experimental\scene.rs:400:20
+    |
+400 |     pub fn get_any(&mut self, handle: HandleUntyped) -> Option<RefMutAny> {
+    |                    ^^^^^^^^^ the lifetime is elided here       ^^^^^^^^^ the same lifetime is hidden here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: use `'_` for type paths
+    |
+400 |     pub fn get_any(&mut self, handle: HandleUntyped) -> Option<RefMutAny<'_>> {
+    |                                                                         ++++
+
+warning: creating a mutable reference to mutable static
+   --> D:\phira-deps\prpr-macroquad\src\experimental\scene.rs:615:5
+    |
+615 |     SCENE.get_or_insert(Scene::new())
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+
+warning: creating a mutable reference to mutable static
+  --> D:\phira-deps\prpr-macroquad\src\telemetry.rs:9:9
+   |
+ 9 | /         PROFILER.get_or_insert_with(|| Profiler {
+10 | |             frame: Frame::new(),
+11 | |             queries: HashMap::new(),
+12 | |             active_query: None,
+...  |
+19 | |             strings: vec![],
+20 | |         })
+   | |__________^ mutable reference to mutable static
+   |
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+
+warning: hiding a lifetime that's named elsewhere is confusing
+   --> D:\phira-deps\prpr-macroquad\src\telemetry.rs:302:34
+    |
+302 |     pub fn new(name: &'a str) -> LogTimeGuard {
+    |                       --         ^^^^^^^^^^^^ the same lifetime is hidden here
+    |                       |
+    |                       the lifetime is named here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: consistently use `'a`
+    |
+302 |     pub fn new(name: &'a str) -> LogTimeGuard<'a> {
+    |                                              ++++
+
+warning: `miniquad` (lib) generated 4 warnings (run `cargo fix --lib -p miniquad` to apply 4 suggestions)
+   Compiling prpr v0.8.3 (D:\phira\prpr)
+warning: `macroquad` (lib) generated 36 warnings (run `cargo fix --lib -p macroquad` to apply 9 suggestions)
+   Compiling phira v0.8.3 (D:\phira\phira)
+warning: unused import: `semi_black`
+  --> phira\src\page\competition.rs:16:11
+   |
+16 |     ext::{semi_black, semi_white},
+   |           ^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> phira\src\page\competition.rs:437:17
+    |
+437 |             let mut data = get_data_mut();
+    |                 ----^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `s`
+   --> phira\src\page\competition.rs:797:39
+    |
+797 |     fn render(&mut self, ui: &mut Ui, s: &mut SharedState) -> Result<()> {
+    |                                       ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `y` is never read
+   --> phira\src\page\competition.rs:943:17
+    |
+943 |                 y += 0.2;
+    |                 ^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `code`, `player_id`, and `token` are never read
+  --> phira\src\page\competition.rs:55:5
+   |
+54 | struct CompContext {
+   |        ----------- fields in this struct
+55 |     code: String,
+   |     ^^^^
+56 |     player_id: String,
+   |     ^^^^^^^^^
+57 |     token: String,
+   |     ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `charter` is never read
+   --> phira\src\page\competition.rs:107:9
+    |
+ 97 | pub struct RoomChart {
+    |            --------- field in this struct
+...
+107 |     pub charter: Option<String>,
+    |         ^^^^^^^
+    |
+    = note: `RoomChart` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `downloaded`, `online`, and `score` are never read
+   --> phira\src\page\competition.rs:138:9
+    |
+130 | pub struct PlayerView {
+    |            ---------- fields in this struct
+...
+138 |     pub downloaded: bool,
+    |         ^^^^^^^^^^
+139 |     #[serde(default)]
+140 |     pub online: bool,
+    |         ^^^^^^
+...
+146 |     pub score: Option<f64>,
+    |         ^^^^^
+    |
+    = note: `PlayerView` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `my_player` is never used
+   --> phira\src\page\competition.rs:325:8
+    |
+248 | impl CompetitionPage {
+    | -------------------- method in this implementation
+...
+325 |     fn my_player(&self) -> Option<&PlayerView> {
+    |        ^^^^^^^^^
+
+warning: calls to `std::mem::drop` with a reference instead of an owned value does nothing
+   --> phira\src\page\competition.rs:441:13
+    |
+441 |             drop(data);
+    |             ^^^^^----^
+    |                  |
+    |                  argument has type `&mut data::Data`
+    |
+    = note: `#[warn(dropping_references)]` on by default
+help: use `let _ = ...` to ignore the expression or result
+    |
+441 -             drop(data);
+441 +             let _ = data;
+    |
+
+warning: `phira` (lib) generated 9 warnings (run `cargo fix --lib -p phira` to apply 3 suggestions)
+    Finished `release` profile [optimized] target(s) in 3m 35s
+     Copying libraries to D:\Android\jnilibs
