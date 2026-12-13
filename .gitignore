@@ -18,7 +18,12 @@ inner.rs
 /run_ios.sh
 /prebuild_ios.sh
 /build_ios.sh
-/build
+# 仅忽略 iOS 构建产物，保留 build/ 下的构建说明与打包脚本
+/build/Build/
+/build/*.app
+/build/*.xcarchive
+/build/*.apk
+/build/*.ipa
 /*.ipa
 /phira.xcodeproj/project.xcworkspace/xcuserdata/
 /xcode/LocalSigning.xcconfig
@@ -37,3 +42,7 @@ inner.rs
 # OHOS
 
 /phira/dist/
+
+# 本地构建日志与备份文件
+*.log
+*.bak

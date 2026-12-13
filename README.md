@@ -1,5 +1,16 @@
 # Phira
 
+> ### NOTE: This repository is a modified fork, not upstream
+>
+> **Phiraccb / Phira Competition Edition** — a modified build of Phira **v0.8.3**, customized for offline rhythm-game competitions
+> (competition rooms with referee-created lobbies, 120 Hz frame-rate request, resource-pack transfer codes, unsigned iOS IPA).
+>
+> - Upstream: [TeamFlos/phira](https://github.com/TeamFlos/phira) · Licensed under **GPL-3.0-only**
+> - Modified from 2026-12-05 to 2026-12-13. See **[NOTICE.md](./NOTICE.md)** for the full modification list,
+>   the source-to-binary mapping, and GPL compliance details.
+> - Any APK / IPA published here is distributed together with its corresponding source
+>   (`source.zip` in the same Release, or the matching git tag).
+
 ![Phira Showcase](https://phira.5wyxi.com/files/github-showcase.png)
 
 [中文版本](./README-zh_CN.md)

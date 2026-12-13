@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# 构建脚本保持 LF，避免在 Linux / macOS 上执行失败
+*.sh text eol=lf
