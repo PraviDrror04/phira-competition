@@ -100,13 +100,13 @@ iOS **不需要**额外的手改 smali 层，改动全部在本仓库源码树�
 
 | Release tag | 二进制 | 源码 |
 | --- | --- | --- |
-| `v0.8.3-comp1` | `Phiraccb-unsigned.ipa` | 该 tag 快照 / Release 内 `source.zip` |
-| `v0.8.3-comp2` | `Phiraccb-*.apk`、`Phiraccb-unsigned.ipa` | 同上 |
+| `v0.8.3-comp1` | `Phiraccb-unsigned.ipa` | 该 tag 快照 |
+| `v0.8.3-comp5` | `Phiraccb-v0.8.3-comp5.apk`、`Phiraccb-unsigned.ipa` | 该 tag 快照 / Release 内 `Phiraccb-v0.8.3-comp5-source.zip` |
 
 任何时候都可以用下面的命令取到与某个 tag 完全对应的源码：
 
 ```bash
-git archive --format=zip --prefix=phira/ v0.8.3-comp2 -o source.zip
+git archive --format=zip --prefix=phira/ v0.8.3-comp5 -o source.zip
 ```
 
 许可证与修改声明见仓库根的 [`NOTICE.md`](../NOTICE.md)。

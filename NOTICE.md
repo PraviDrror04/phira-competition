@@ -70,18 +70,15 @@
 
 ## 二进制发行版与源码的对应关系
 
-每个 Release 都同时附带：
+每份二进制都与**同名 tag 的源码快照**一一对应；当前版本的 Release 还额外附带 `source.zip` 便于直接下载。
 
-- **二进制**：`Phiraccb-*.apk` / `Phiraccb-*.ipa`
-- **对应源码**：同一 Release 内的 `source.zip`，或在同一 tag 上 `git archive` 得到的快照
-
-| Release tag | 说明 |
-| --- | --- |
-| `v0.8.3-comp1` | 首个比赛版，iOS IPA 未签名 |
-| `v0.8.3-comp2` | 含资源包「传输码」、120Hz 帧率修复、iOS 导入修复 |
+| Release tag | 附件 | 说明 |
+| --- | --- | --- |
+| `v0.8.3-comp1` | `Phiraccb-unsigned.ipa` | 首个公开构建，仅 iOS 未签名 IPA |
+| `v0.8.3-comp5` | `Phiraccb-v0.8.3-comp5.apk`、`Phiraccb-unsigned.ipa`、`Phiraccb-v0.8.3-comp5-source.zip` | 当前版本：含资源包「传输码」、120Hz 帧率修复、iOS 导入修复 |
 
 如果你只拿到了 APK/IPA 而没有源码，请到本仓库的 Releases 页面下载同名 `source.zip`，
-或在对应 tag 上执行 `git archive --format=zip --prefix=phira/ v0.8.3-comp2`。
+或在对应 tag 上执行 `git archive --format=zip --prefix=phira/ v0.8.3-comp5`。
 
 ## 商标与隶属关系
 
