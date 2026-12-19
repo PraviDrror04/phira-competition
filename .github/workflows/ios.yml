@@ -1,10 +1,8 @@
-name: iOS Build
-
+name: iOS Competition V2.1
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
-
+    branches: [ ios/competition-v2.1 ]
 jobs:
   build:
     runs-on: macos-latest
@@ -12,23 +10,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Show environment
         run: |
           xcodebuild -version
           sw_vers
-
       - name: Install Rust iOS target
         run: |
           set -euo pipefail
           rustup show
           rustup target add aarch64-apple-ios
           rustc --version
-
       - name: Build unsigned app
         env:
-          # 仓库默认是 fat LTO + codegen-units=1，在 3 核 runner 上要跑很久，
-          # 这里对 CI 放宽为 thin LTO，产物性能差别很小，但能快一倍以上。
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
@@ -46,25 +39,34 @@ jobs:
             DEVELOPMENT_TEAM= \
             PROVISIONING_PROFILE_SPECIFIER= \
             build 2>&1 | tee xcodebuild.log
-
-      - name: Package unsigned IPA
+      - name: Package and verify unsigned IPA
         run: |
           set -euo pipefail
-          APP=$(find build/dd/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          APP=$(find build/dd/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -print -quit)
+          test -d "$APP"
           echo "APP=$APP"
-          rm -rf Payload Phiraccb-unsigned.ipa
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = org.flos.phiraccb
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          test "$(lipo -archs "$APP/$EXE")" = arm64
+          rm -rf Payload Phiraccb-competition-v2.1-unsigned.ipa
           mkdir -p Payload
-          cp -R "$APP" Payload/
-          zip -qr Phiraccb-unsigned.ipa Payload
-          ls -lh Phiraccb-unsigned.ipa
-
+          ditto "$APP" "Payload/$(basename "$APP")"
+          zip -qry Phiraccb-competition-v2.1-unsigned.ipa Payload
+          unzip -tq Phiraccb-competition-v2.1-unsigned.ipa
+          shasum -a 256 Phiraccb-competition-v2.1-unsigned.ipa > SHA256SUMS
+          git rev-parse HEAD > source-commit.txt
+          echo f4b75b34eadfc81ee0e06748e7cb2ce7948d17a2 > application-base-commit.txt
+          ls -lh Phiraccb-competition-v2.1-unsigned.ipa
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Phiraccb-unsigned-ipa
-          path: Phiraccb-unsigned.ipa
+          name: Phiraccb-competition-v2.1-unsigned-ipa
+          path: |
+            Phiraccb-competition-v2.1-unsigned.ipa
+            SHA256SUMS
+            source-commit.txt
+            application-base-commit.txt
           retention-days: 30
-
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
