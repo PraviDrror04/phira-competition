@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Phira 比赛系统</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d1117; color: #e6edf3; min-height: 100vh;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  .box { max-width: 560px; width: 100%; text-align: center; }
+  h1 { font-size: 30px; font-weight: 700; margin-bottom: 10px; letter-spacing: -0.5px; }
+  h1 span { color: #58a6ff; }
+  p.sub { color: #8b949e; font-size: 14px; margin-bottom: 40px; }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 520px) { .cards { grid-template-columns: 1fr; } }
+  a.card {
+    display: block; padding: 26px 20px; border-radius: 14px; text-decoration: none;
+    background: #161b22; border: 1px solid #2a3240; color: #e6edf3; transition: all .18s;
+  }
+  a.card:hover { border-color: #58a6ff; transform: translateY(-3px); background: #1c2230; }
+  .icon { font-size: 26px; margin-bottom: 10px; }
+  .title { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+  .desc { font-size: 12px; color: #8b949e; line-height: 1.6; }
+  .foot { margin-top: 34px; font-size: 12px; color: #4b5563; }
+  a.download {
+    display: flex; align-items: center; gap: 14px; margin-top: 14px;
+    padding: 16px 20px; border-radius: 14px; text-decoration: none;
+    background: #10261a; border: 1px solid #1d4d2e; color: #e6edf3;
+    transition: all .18s; text-align: left;
+  }
+  a.download:hover { border-color: #3fb950; background: #132d1f; transform: translateY(-2px); }
+  .dl-icon { font-size: 22px; color: #3fb950; }
+  a.download strong { display: block; font-size: 15px; font-weight: 600; }
+  a.download em { font-style: normal; font-size: 12px; color: #8b949e; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Phira <span>比赛系统</span></h1>
+  <p class="sub">裁判创房选谱 · 选手输码加入 · 统一起跑</p>
+  <div class="cards">
+    <a class="card" href="/referee.html">
+      <div class="icon">&#9878;</div>
+      <div class="title">裁判控制台</div>
+      <div class="desc">创建房间、选择官方/本地谱面<br>发起倒计时、查看实时成绩</div>
+    </a>
+    <a class="card" href="/player.html">
+      <div class="icon">&#9835;</div>
+      <div class="title">选手入口</div>
+      <div class="desc">输入房间码加入比赛<br>下载谱面、查看排名</div>
+    </a>
+  </div>
+  <a class="download" href="/download/Phiraccb-v0.8.3.apk">
+    <span class="dl-icon">&#8681;</span>
+    <span>
+      <strong>下载比赛版 APK（Phiraccb）</strong>
+      <em>arm64-v8a · v0.8.3 · 42 MB · 可与官方版共存</em>
+    </span>
+  </a>
+  <div class="foot">Phira Competition Server v1.0</div>
+</div>
+</body>
+</html>

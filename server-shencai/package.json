@@ -1,0 +1,17 @@
+{
+  "name": "phira-competition-server",
+  "version": "2.2.0",
+  "private": true,
+  "description": "Phira 比赛房间服务端 + 裁判管理端",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test tests/core.test.cjs tests/http.test.cjs tests/bp.test.cjs",
+    "test:core": "node --test tests/core.test.cjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "ws": "^8.18.0"
+  }
+}

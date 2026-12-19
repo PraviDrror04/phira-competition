@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>比赛裁判台 · Phiraccb</title><link rel="stylesheet" href="/referee-v2.css">
+<script src="/referee-v2.js" defer></script>
+</head>
+<body>
+<header class="top"><div><strong>PHIRACCB</strong><span class="separator"></span><span>比赛裁判台</span></div><div class="account"><span id="account"></span><button id="logout" class="ghost" hidden>退出登录</button></div></header>
+<main>
+<section id="loginPanel" class="login panel" hidden>
+<h1>裁判登录</h1><p class="muted">使用独立裁判账号管理比赛房间。原管理密码对应账号 admin。</p>
+<form id="loginForm">
+<label>裁判账号<input name="username" autocomplete="username" placeholder="admin 或裁判账号" required></label>
+<label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+<button type="submit" class="primary">登录</button>
+</form>
+</section>
+<p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+<div id="workspace" class="workspace" hidden>
+<aside class="sidebar panel"><div class="sectionHead"><h2>我的比赛</h2><span id="roomCount" class="muted"></span></div>
+<form id="createForm" class="inlineForm"><select name="bpMode" aria-label="比赛模式"><option value="false">普通比赛</option><option value="true">沉彩杯 BP（双人）</option></select><input name="title" placeholder="输入比赛名称" aria-label="比赛名称" maxlength="100" required><button class="primary" type="submit">创建</button></form>
+<div id="rooms" class="rooms"></div>
+<div class="sidebarHelp"><span class="muted">各裁判只可控制自己的比赛。不同房间可以并行开赛。</span></div>
+<details id="resources" class="resourcePanel" hidden><summary>全站资源包（管理员）</summary>
+<form id="respackForm" class="fileForm"><label>传输码（留空自动生成）<input name="code" maxlength="16" pattern="[A-Za-z0-9]{3,16}"></label><label>显示名称<input name="name" maxlength="60"></label><label>资源包 ZIP<input name="file" type="file" accept=".zip" required></label><button type="submit">上传资源包</button></form><div id="respackList" class="resourceList"></div></details></aside>
+<section class="content">
+<div id="empty" class="panel empty"><h2>请选择比赛</h2><p>创建一个房间，或选择已有比赛进行管理。</p></div>
+<div id="detail" hidden>
+<section class="panel overview">
+<div class="sectionHead"><div><h1 id="roomTitle"></h1><div class="muted roomMeta">房间码 <strong id="roomCode"></strong><button id="copyCode" class="ghost small">复制</button><span id="syncStatus"></span></div></div><span class="tag" id="roomStatus"></span></div>
+<div class="metrics">
+<div><span>当前轮次</span><strong id="round">—</strong></div>
+<div><span>在线人数</span><strong id="online">—</strong></div>
+<div><span>已准备</span><strong id="ready">—</strong></div>
+<div><span>已提交</span><strong id="submitted">—</strong></div>
+</div>
+<div class="roundInfo"><div><span class="muted">当前谱面</span><h2 id="chartNow">尚未选择</h2><span id="chartMeta" class="muted"></span></div><div id="countdown" class="countdown" aria-live="polite"></div></div>
+<div class="actions"><button id="start" class="primary">开始倒计时</button><button id="cancel">取消倒计时</button><button id="finish" class="primary">结束本轮</button><button id="reset">准备下一轮</button><label id="forceWrap" class="check"><input type="checkbox" id="force">允许强制操作</label></div>
+</section>
+<section id="bpPanel" class="panel bpPanel" hidden>
+<div class="sectionHead"><h2>沉彩杯 BP · 六选二禁一抽</h2><span id="bpPhase" class="tag"></span></div>
+<p id="bpHint" class="muted"></p>
+<div id="bpPlayers" class="bpPlayers"></div>
+<div id="bpPool" class="bpPool"></div>
+<div class="actions"><button id="bpOpen" class="primary" type="button">开启本轮 BP</button><button id="bpDraw" class="primary" type="button" hidden>随机抽取剩余四首之一</button><button id="bpCancel" type="button" hidden>取消未完成 BP</button></div>
+<details id="bpAudit" hidden><summary>BP 记录</summary><div id="bpLogs"></div></details>
+</section>
+<details id="chartFormPanel" class="panel chartForm"><summary id="chartFormTitle">设置比赛谱面 · 官方 / 本地</summary>
+<div class="chartTools"><form class="inlineForm" id="searchForm"><input name="search" placeholder="搜索官方谱面" aria-label="搜索官方谱面"><button type="submit">搜索</button></form>
+<div id="chartGrid" class="chartGrid"></div>
+<div class="pager"><button id="prevChart">上一页</button><span id="pageInfo" class="muted"></span><button id="nextChart">下一页</button></div>
+<div class="formgrid uploadGrid">
+<form id="chartForm" class="fileForm"><h2>上传本地谱面</h2><label>谱面包 ZIP / PEZ<input name="file" type="file" accept=".zip,.pez" required></label><label>谱面显示名称（可选）<input name="name" maxlength="80"></label><button class="primary" type="submit" id="uploadChartAction">上传并设置谱面</button></form>
+<form id="savedChartForm" class="fileForm"><h2>已上传的谱面</h2><label>选择谱面<select id="savedCharts" name="uploadId"></select></label><button type="submit" id="savedChartAction">使用此谱面</button><button id="refreshUploads" type="button" class="ghost">刷新</button></form></div></div></details>
+<section class="panel playerPanel">
+<div class="sectionHead"><h2>实时选手状态</h2><span class="muted" id="playersSummary"></span></div>
+<div class="tableScroll"><table><thead><tr><th>选手</th><th>连接</th><th>当前状态</th><th>最近心跳</th><th>下载进度</th><th>准备</th><th>提交</th><th>分数</th><th>ACC</th><th>连击</th><th>P / G / B / M</th><th>操作</th></tr></thead><tbody id="players"></tbody></table></div>
+<p class="hint">在线表示近期收到认证心跳；旧版客户端断开轮询时可能显示“未确认”，不代表一定离线。</p>
+</section>
+<section class="panel playerPanel">
+<div class="sectionHead"><h2>轮次成绩</h2><label class="selectLabel"><span class="muted">查看轮次</span><select id="historySelect" aria-label="历史轮次"></select></label></div>
+<p class="muted" id="historyMeta"></p>
+<div class="tableScroll"><table><thead><tr><th>选手</th><th>提交状态</th><th>分数</th><th>ACC</th><th>连击</th><th>P / G / B / M</th><th>判定 STD</th></tr></thead><tbody id="history"></tbody></table></div>
+</section>
+</div></section></div>
+</main>
+</body></html>

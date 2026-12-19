@@ -1,0 +1,16 @@
+[Unit]
+Description=Phira Competition Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/phira-competition/server
+EnvironmentFile=/opt/phira-competition/.env
+ExecStart=/usr/bin/node index.js
+Restart=always
+RestartSec=3
+StandardOutput=append:/var/log/phira-competition.log
+StandardError=append:/var/log/phira-competition.log
+
+[Install]
+WantedBy=multi-user.target

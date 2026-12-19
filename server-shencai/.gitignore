@@ -1,0 +1,12 @@
+node_modules/
+.env
+*.log
+*.bak
+data/uploads/*
+!data/uploads/.gitkeep
+data/respacks/*
+!data/respacks/.gitkeep
+
+data/referees.json
+data/competition-rooms-v2.json
+data/*.tmp-*

@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Phira 比赛 · 选手端</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel-2: #1c2230; --border: #2a3240;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+    --green: #3fb950; --red: #f85149; --amber: #d29922; --purple: #a371f7;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    background: var(--bg); color: var(--text); min-height: 100vh;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 15px; padding: 20px 16px 40px;
+  }
+  .wrap { max-width: 460px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 600; text-align: center; margin: 28px 0 6px; }
+  .sub { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 28px; }
+  input {
+    width: 100%; background: var(--panel); border: 1px solid var(--border);
+    color: var(--text); padding: 14px; border-radius: 10px; font-size: 16px;
+    outline: none; margin-bottom: 12px; font-family: inherit;
+  }
+  input:focus { border-color: var(--accent); }
+  input.code { text-align: center; letter-spacing: 6px; font-family: monospace; font-size: 22px; text-transform: uppercase; }
+  button {
+    width: 100%; padding: 14px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text); font-size: 16px; font-family: inherit;
+    cursor: pointer; margin-bottom: 10px;
+  }
+  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; font-weight: 500; }
+  button.green { background: #238636; border-color: #238636; color: #fff; font-weight: 500; }
+  button:disabled { opacity: .45; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; margin-bottom: 12px; font-weight: 600; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; font-size: 14px; }
+  .row .k { color: var(--muted); }
+  .chart-head { display: flex; gap: 12px; align-items: center; }
+  .chart-head img { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: #222; }
+  .chart-name { font-weight: 600; font-size: 16px; margin-bottom: 3px; }
+  .chart-sub { color: var(--muted); font-size: 12px; }
+  .progress { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; margin-top: 12px; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .players { display: flex; flex-direction: column; gap: 6px; }
+  .pl { display: flex; justify-content: space-between; padding: 8px 10px; background: var(--panel-2); border-radius: 8px; font-size: 14px; }
+  .pl.ready { color: var(--green); }
+  .pl.off { opacity: .45; }
+  .badge { display: inline-block; font-size: 12px; padding: 3px 10px; border-radius: 20px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+  .badge.waiting { color: var(--amber); }
+  .badge.countdown { color: var(--purple); }
+  .badge.playing { color: var(--green); }
+  .badge.finished { color: var(--accent); }
+  #countdown { position: fixed; inset: 0; background: rgba(5,8,12,.94); display: none; align-items: center; justify-content: center; flex-direction: column; z-index: 50; }
+  #countdown.show { display: flex; }
+  #cdNum { font-size: 150px; font-weight: 800; color: var(--accent); line-height: 1; }
+  #cdTip { color: var(--muted); margin-top: 16px; font-size: 15px; }
+  .result-row { display: flex; gap: 10px; padding: 10px; border-bottom: 1px solid #1c2330; font-size: 14px; }
+  .result-row.me { background: #0f1d2e; border-radius: 8px; }
+  .rank { width: 26px; color: var(--muted); font-family: monospace; }
+  .rank.top { color: #ffd700; font-weight: 700; }
+  .rname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .racc { font-family: monospace; color: var(--accent); }
+  .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #1f6feb; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 13px; opacity: 0; transition: .25s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .toast.err { background: #a4272b; }
+  .hidden { display: none !important; }
+  .hint { color: var(--muted); font-size: 12px; text-align: center; margin-top: 10px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="joinView">
+    <h1>Phira 比赛</h1>
+    <p class="sub">输入裁判提供的房间码加入比赛</p>
+    <input id="code" class="code" placeholder="房间码" maxlength="6" autocomplete="off">
+    <input id="name" placeholder="你的昵称" maxlength="16">
+    <button class="primary" onclick="joinRoom()">加入房间</button>
+    <p class="hint">加入后请先下载谱面，下载后导入游戏，再手动点击准备</p>
+  </div>
+
+  <div id="roomView" class="hidden">
+    <div class="card">
+      <h2>房间 <span id="statusBadge" class="badge waiting" style="float:right">等待中</span></h2>
+      <div class="row"><span class="k">房间码</span><span id="roomCode" style="font-family:monospace;letter-spacing:2px"></span></div>
+      <div class="row"><span class="k">当前轮次</span><span id="roundNum">—</span></div>
+      <div class="row"><span class="k">昵称</span><span id="myName"></span></div>
+    </div>
+
+    <div class="card" id="chartCard">
+      <h2>比赛谱面</h2>
+      <div id="chartInfo" class="hint">裁判尚未选择谱面</div>
+    </div>
+
+    <div class="card">
+      <h2>下载与准备</h2>
+      <div id="dlArea">
+        <button id="dlBtn" class="primary" onclick="downloadChart()" disabled>下载谱面</button>
+        <button id="readyBtn" class="primary hidden" onclick="toggleReady()" disabled style="margin-top:8px">准备</button>
+        <div class="progress hidden" id="progWrap"><div id="progBar"></div></div>
+      </div>
+      <div class="hint" id="readyHint"></div>
+    </div>
+
+    <div class="card">
+      <h2>房间内玩家</h2>
+      <div class="players" id="players"><div class="hint">暂无</div></div>
+    </div>
+
+    <div class="card hidden" id="resultCard">
+      <h2>轮次成绩</h2>
+      <select id="historySelect" aria-label="选择轮次" style="width:100%;padding:9px;margin-bottom:8px;border:1px solid #2a3240;background:#0d1117;color:#e6edf3;border-radius:8px"></select>
+      <div id="results"></div>
+    </div>
+
+    <button onclick="leaveRoom()" style="margin-top:6px">离开房间</button>
+  </div>
+</div>
+
+<div id="countdown"><div id="cdNum">10</div><div id="cdTip">准备开始</div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const API = location.origin;
+let room = null, ws = null, me = null, serverOffset = 0, chartBlobUrl = null;
+let readyBusy=false;
+let downloading = false, phase='waiting', receivedBytes=0,totalBytes=0, cdTimer=null, cdTarget=0, clock=null, bestRtt=Infinity,history=[],historyRound=null;
+let historyLoading=false,lastHistoryFetch=0;
+function sampleClock(serverMs,sent,received) {
+  if(!Number.isFinite(serverMs))return;
+  const rtt=Math.max(0,received-sent);
+  if(!clock||rtt<=bestRtt+15||received-clock.at>30000){clock={at:received,server:serverMs+rtt/2};bestRtt=rtt;}
+}
+const serverNow=()=>clock?clock.server+(performance.now()-clock.at):Date.now()+serverOffset;
+async function heartbeat(){
+  if(!room||!me)return;
+  const sent=performance.now();
+  try{
+    const data=await api('/api/rooms/'+room.code+'/heartbeat',{method:'POST',body:JSON.stringify({playerId:me.id,token:me.token,round:room.round,phase,receivedBytes,totalBytes})});
+    sampleClock(data.serverTime,sent,performance.now());
+  }catch{}
+}
+setInterval(heartbeat,4000);
+async function loadHistory(){
+  if(!room||historyLoading||Date.now()-lastHistoryFetch<1500)return;
+  historyLoading=true;lastHistoryFetch=Date.now();const code=room.code;
+  try{
+    const st=await api('/api/rooms/'+code+'/state?includeHistory=1');
+    if(room?.code!==code)return;
+    history=st.roundHistory||[];if(!history.some(h=>h.roundNumber===historyRound))historyRound=history.at(-1)?.roundNumber??null;
+    const select=$('historySelect');select.replaceChildren();
+    for(const h of [...history].reverse()){const opt=document.createElement('option');opt.value=h.roundNumber;opt.textContent='第 '+h.roundNumber+' 轮 · '+h.chartName;select.append(opt);}
+    select.value=String(historyRound??'');renderHistory();
+  }catch{}finally{historyLoading=false;}
+}
+function renderHistory(){
+  const h=history.find(r=>r.roundNumber===historyRound);
+  if(!h)return;
+  const rows=[...h.players].filter(p=>p.submitted).sort((a,b)=>(b.score??0)-(a.score??0)).map((p,i)=>({...p,rank:i+1}));
+  renderResults(rows);if(!rows.length)$('results').textContent='本轮暂无已提交成绩';
+}
+const $ = (id) => document.getElementById(id);
+$('historySelect').addEventListener('change',()=>{historyRound=Number($('historySelect').value);renderHistory();});
+function toast(msg, err) {
+  const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(t._t); t._t = setTimeout(() => t.className = 'toast', 2500);
+}
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  const resp = await fetch(API + path, { ...opts, headers });
+  let data = null; try { data = await resp.json(); } catch {}
+  if (!resp.ok) throw new Error((data && data.error) || ('HTTP ' + resp.status));
+  return data;
+}
+
+async function joinRoom() {
+  const code = $('code').value.trim().toUpperCase();
+  const name = $('name').value.trim();
+  if (code.length !== 6) return toast('房间码是 6 位', true);
+  if (!name) return toast('请输入昵称', true);
+  try {
+    const r = await api(`/api/rooms/${code}/join`, { method: 'POST', body: JSON.stringify({ name }) });
+    me = { id: r.playerId, token: r.token, name };
+    sessionStorage.setItem('phira_comp_me', JSON.stringify({ code, ...me }));
+    $('joinView').classList.add('hidden');
+    $('roomView').classList.remove('hidden');
+    $('roomCode').textContent = code;
+    $('myName').textContent = name;
+    connectWs(code);
+    render(r.room);
+  } catch (e) { toast(e.message, true); }
+}
+
+function connectWs(code) {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?code=${code}&playerId=${me.id}&token=${me.token}`);
+  ws.onopen = () => { syncTime(); heartbeat(); loadHistory(); };
+  ws.onclose = e => {if([4000,4001,4003,4004,4005].includes(e.code)){me=null;sessionStorage.removeItem('phira_comp_me');toast('已离开房间或身份失效',true);setTimeout(()=>location.reload(),1000);return;}setTimeout(()=>{if(me)connectWs(code);},2000);};
+  ws.onmessage = (ev) => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === 'pong') handlePong(msg);
+    else if (msg.type === 'state') render(msg.room);
+    else if (msg.type === 'countdown') showCountdown(msg.startAt, msg.serverTime);
+    else if (msg.type === 'start') {hideCountdown();loadHistory();}
+    else if (msg.type === 'finished') { hideCountdown(); loadHistory(); }
+  };
+}
+
+async function syncTime() {
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    if(ws?.readyState!==1)return;
+    ws.send(JSON.stringify({ type: 'ping', t: t0 }));
+    await new Promise(r => setTimeout(r, 300));
+  }
+}
+
+function handlePong(msg) {
+  if (msg.type === 'pong' && msg.t) {
+    sampleClock(msg.serverTime,msg.t,performance.now());
+  }
+}
+
+function render(st) {
+  const previous=room;room = st;
+  $('roundNum').textContent=st.roundNumber??'—';
+  if(previous&&previous.round!==st.round&&st.status==='waiting'){phase='waiting';$('dlBtn').textContent='下载谱面';}
+  const map = { waiting: '等待中', countdown: '倒计时', playing: '比赛中', finished: '已结束' };
+  const b = $('statusBadge');
+  b.textContent = map[st.status] || st.status;
+  b.className = 'badge ' + st.status;
+
+  const ci = $('chartInfo');
+  if (st.chart) {
+    ci.className = 'chart-head';
+    ci.innerHTML = `<img src="${esc(st.chart.illustration || '')}" onerror="this.style.visibility='hidden'">
+      <div><div class="chart-name">${esc(st.chart.name)}</div>
+      <div class="chart-sub">${esc(st.chart.level || '')} · ${esc(st.chart.charter || '')}</div>
+      <div class="chart-sub">${st.chart.source === 'phira' ? '官方谱面' : '本地谱面'}</div></div>`;
+    $('dlBtn').disabled = downloading || st.status!=='waiting';
+  } else {
+    ci.className = 'hint'; ci.textContent = '裁判尚未选择谱面';
+    $('dlBtn').disabled = true;
+  }
+
+  const mine = st.players.find(p => p.id === me.id);
+  if (mine) {
+    const readyBtn=$('readyBtn');
+    readyBtn.classList.toggle('hidden',!mine.downloaded);
+    readyBtn.disabled=readyBusy||downloading||!mine.downloaded||st.status!=='waiting';
+    readyBtn.textContent=readyBusy?'正在同步…':st.status!=='waiting'?'准备状态已锁定':mine.ready?'取消准备':'准备';
+    $('dlBtn').disabled=downloading||readyBusy||mine.downloaded||st.status!=='waiting'||!st.chart;
+    if(!downloading){
+      $('dlBtn').textContent=mine.downloaded?'已下载':'下载谱面';
+      if(st.status==='waiting')phase=mine.ready?'ready':mine.downloaded?'downloaded':'waiting';
+    }
+    $('readyHint').textContent=st.status!=='waiting'?(mine.ready?'准备已锁定':'未准备，本轮不参赛'):mine.ready?'已准备，等待裁判开始':mine.downloaded?'导入谱面后请手动点击准备':'请先下载谱面';
+  }
+
+  $('players').innerHTML = st.players.length ? st.players.map(p => `
+    <div class="pl ${p.ready ? 'ready' : ''} ${p.online === false ? 'off' : ''}">
+      <span>${esc(p.name)}${p.id === me.id ? '（你）' : ''}</span>
+      <span>${p.submitted ? (p.acc ?? 0).toFixed(2) + '%' : p.ready ? '就绪' : '未就绪'}</span>
+    </div>`).join('') : '<div class="hint">暂无</div>';
+
+  if (st.status === 'countdown' && st.startAt) showCountdown(st.startAt, st.serverTime);
+  else hideCountdown();
+  if(st.status==='finished'||st.status==='playing'||st.roundNumber>1)loadHistory();
+}
+
+async function downloadChart() {
+  if (!room || !room.chart || downloading || readyBusy || room.status!=='waiting') return;
+  downloading = true;phase='downloading';receivedBytes=totalBytes=0;heartbeat();
+  $('dlBtn').disabled = true;
+  $('dlBtn').textContent = '下载中…';
+  $('progWrap').classList.remove('hidden');
+  try {
+    const url = room.chart.downloadUrl, initialRound=room.round, code=room.code, chartId=room.chart.id;
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('下载失败 ' + resp.status);
+    const total = Number(resp.headers.get('content-length')) || 0;totalBytes=total;
+    const reader = resp.body.getReader();
+    const chunks = []; let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); received += value.length;receivedBytes=received;
+      if (total) $('progBar').style.width = (received / total * 100).toFixed(1) + '%';
+    }
+    if(room?.code!==code||room.chart?.id!==chartId||room.round!==initialRound)throw new Error('比赛轮次已变化，请重新下载');
+    const blob = new Blob(chunks, { type: 'application/zip' });
+    if (chartBlobUrl) URL.revokeObjectURL(chartBlobUrl);
+    chartBlobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = chartBlobUrl;
+    a.download = (room.chart.name || 'chart') + '.zip';
+    document.body.appendChild(a); a.click(); a.remove();
+
+    await api(`/api/rooms/${room.code}/ready`, {
+      method: 'POST',
+      body: JSON.stringify({ playerId: me.id, token: me.token, ready: false, downloaded: true, round: initialRound }),
+    });
+    phase='downloaded';heartbeat();$('dlBtn').textContent = '已下载';
+    $('readyHint').textContent = '谱面已保存，导入后请手动点击准备';
+    toast('下载完成，请手动准备');
+  } catch (e) {
+    phase='download_failed';heartbeat();toast(e.message, true);
+    $('dlBtn').disabled = false;
+    $('dlBtn').textContent = '重新下载';
+  } finally {
+    downloading = false;
+    try { const code=room?.code;if(code)render(await api('/api/rooms/'+code+'/state')); } catch {}
+  }
+}
+
+async function toggleReady(){
+  if(!room||!me||readyBusy||downloading||room.status!=='waiting')return;
+  const mine=room.players.find(p=>p.id===me.id);
+  if(!mine?.downloaded)return;
+  const code=room.code,round=room.round,want=!mine.ready;
+  readyBusy=true;render(room);
+  try{
+    await api('/api/rooms/'+code+'/ready',{method:'POST',body:JSON.stringify({playerId:me.id,token:me.token,round,downloaded:true,ready:want})});
+    toast(want?'已准备':'已取消准备');
+  }catch(e){toast(e.message,true);}
+  finally{
+    readyBusy=false;
+    try{if(room?.code===code)render(await api('/api/rooms/'+code+'/state'));}catch{if(room?.code===code)render(room);}
+  }
+}
+
+function showCountdown(startAt, serverTime) {
+  if(!clock)sampleClock(serverTime,performance.now(),performance.now());
+  if(cdTarget===startAt&&cdTimer)return;
+  hideCountdown();cdTarget=startAt;
+  $('countdown').classList.add('show');
+  const tick=()=>{
+    const left=cdTarget-serverNow();
+    if(left<=0){$('cdNum').textContent='GO';$('cdTip').textContent='比赛开始，进入 Phira 游玩';clearInterval(cdTimer);cdTimer=null;setTimeout(()=>{if(room?.status!=='countdown')hideCountdown();},1200);}
+    else if(left>(room?.countdownMs||10000)){$('cdNum').textContent='—';$('cdTip').textContent='准备开赛';}
+    else{$('cdNum').textContent=Math.ceil(left/1000);$('cdTip').textContent='比赛即将开始';}
+  };
+  cdTimer=setInterval(tick,100);tick();
+}
+function hideCountdown(){if(cdTimer)clearInterval(cdTimer);cdTimer=null;cdTarget=0;$('countdown').classList.remove('show');}
+
+function renderResults(results) {
+  $('resultCard').classList.remove('hidden');
+  $('results').innerHTML = results.map(r => `
+    <div class="result-row ${r.id === me.id ? 'me' : ''}">
+      <span class="rank ${r.rank <= 3 ? 'top' : ''}">${r.rank}</span>
+      <span class="rname">${esc(r.name)}</span>
+      <span class="racc">${(r.acc ?? 0).toFixed(2)}% · ${(r.score ?? 0).toLocaleString()}</span>
+    </div>`).join('');
+}
+
+async function leaveRoom() {
+  const identity=me;me=null;
+  if(room&&identity)try{await api('/api/rooms/'+room.code+'/leave',{method:'POST',body:JSON.stringify({playerId:identity.id,token:identity.token})});}catch{}
+  if (ws) ws.close();
+  sessionStorage.removeItem('phira_comp_me');
+  location.reload();
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+// 恢复上次会话
+document.addEventListener('DOMContentLoaded', () => {
+  const saved = sessionStorage.getItem('phira_comp_me');
+  if (saved) {
+    try {
+      const s = JSON.parse(saved);
+      me = { id: s.id, token: s.token, name: s.name };
+      $('joinView').classList.add('hidden');
+      $('roomView').classList.remove('hidden');
+      $('roomCode').textContent = s.code;
+      $('myName').textContent = s.name;
+      connectWs(s.code);
+    } catch {}
+  }
+});
+</script>
+</body>
+</html>

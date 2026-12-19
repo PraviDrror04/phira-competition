@@ -154,9 +154,52 @@ pub struct PlayerView {
     pub score: Option<f64>,
 }
 
+// 沉彩杯 BP 由服务器统一裁决，客户端只发禁谱意向。
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct BpParticipant {
+    id: String,
+    name: String,
+}
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct BpBan {
+    player_id: String,
+    slot: usize,
+}
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct BpView {
+    id: String,
+    status: String,
+    round_number: usize,
+    #[serde(default)]
+    candidates: Vec<RoomChart>,
+    #[serde(default)]
+    players: Vec<BpParticipant>,
+    #[serde(default)]
+    bans: Vec<BpBan>,
+    #[serde(default)]
+    picked_slot: Option<usize>,
+}
+impl BpView {
+    fn banned(&self, slot: usize) -> Option<&BpBan> {
+        self.bans.iter().find(|ban| ban.slot == slot)
+    }
+    fn can_ban(&self, id: &str) -> bool {
+        self.status == "banning" && self.candidates.len() == 6
+            && self.players.iter().any(|p| p.id == id)
+            && !self.bans.iter().any(|ban| ban.player_id == id)
+    }
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomView {
+    #[serde(default)]
+    bp_mode: bool,
+    #[serde(default)]
+    bp: Option<BpView>,
     #[serde(default)]
     pub code: String,
     #[serde(default)]
@@ -493,6 +536,13 @@ pub struct CompetitionPage {
     btn_nick: Rect,
     btn_download: Rect,
     btn_ready: Rect,
+    bp_selection: Option<usize>,
+    bp_queued: Option<(String, usize)>,
+    bp_inflight: bool,
+    bp_details: bool,
+    bp_cards: Vec<Rect>,
+    btn_bp_confirm: Rect,
+    btn_bp_toggle: Rect,
     hit_ready: bool,
     hit_join: bool,
     hit_code: bool,
@@ -549,6 +599,13 @@ impl CompetitionPage {
             btn_nick: Rect::new(0., 0., 0., 0.),
             btn_download: Rect::new(0., 0., 0., 0.),
             btn_ready: Rect::default(),
+            bp_selection: None,
+            bp_queued: None,
+            bp_inflight: false,
+            bp_details: false,
+            bp_cards: Vec::new(),
+            btn_bp_confirm: Rect::default(),
+            btn_bp_toggle: Rect::default(),
             hit_ready: false,
             hit_join: false,
             hit_code: false,
@@ -723,7 +780,7 @@ impl CompetitionPage {
             let sent = Instant::now();
             let resp = CLIENT
                 .post(&url)
-                .json(&serde_json::json!({ "name": nick }))
+                .json(&serde_json::json!({ "name": nick, "bpCapable": true }))
                 .send()
                 .await
                 .map_err(|e| anyhow!("网络错误: {e}"))?;
@@ -760,6 +817,47 @@ impl CompetitionPage {
                 .error_for_status()?;
             let room: RoomView = resp.json().await.map_err(|e| anyhow!("解析失败: {e}"))?;
             Ok(NetMsg::State(room, ClockSample { sent, received: Instant::now() }))
+        }));
+    }
+
+    fn bp_visible(&self) -> bool {
+        self.room.as_ref().is_some_and(|r| r.status == "waiting" && r.bp.as_ref()
+            .is_some_and(|bp| matches!(bp.status.as_str(), "banning" | "awaiting_draw")
+                || (bp.status == "drawn" && self.bp_details)))
+    }
+
+    fn bp_can_ban(&self) -> bool {
+        !self.poll_failed && self.last_state_rt.is_some_and(|rt| self.last_rt - rt < 5.)
+            && !self.bp_inflight && self.bp_queued.is_none()
+            && self.room.as_ref().is_some_and(|r| r.status == "waiting" &&
+                r.bp.as_ref().is_some_and(|bp| bp.can_ban(&self.player_id)))
+    }
+
+    fn send_queued_ban(&mut self) {
+        if self.task.is_some() { return; }
+        let Some((bp_id, slot)) = self.bp_queued.take() else { return; };
+        let valid = self.room.as_ref().is_some_and(|r| r.status == "waiting" &&
+            r.bp.as_ref().is_some_and(|bp| bp.id == bp_id && bp.can_ban(&self.player_id) && bp.banned(slot).is_none()));
+        if !valid {
+            self.set_msg("BP 状态已变化，请重新选择");
+            return;
+        }
+        let (code, player_id, token) = (self.code.clone(), self.player_id.clone(), self.token.clone());
+        self.bp_inflight = true;
+        self.task = Some(Task::new(async move {
+            let sent = Instant::now();
+            let resp = CLIENT.post(format!("{SERVER}/api/rooms/{code}/bp/ban"))
+                .timeout(std::time::Duration::from_secs(8))
+                .json(&serde_json::json!({"playerId": player_id, "token": token, "bpId": bp_id, "slot": slot}))
+                .send().await?;
+            let status = resp.status();
+            let value: serde_json::Value = resp.json().await?;
+            if !status.is_success() {
+                return Ok(NetMsg::Failed(value.get("error").and_then(|e| e.as_str())
+                    .unwrap_or("禁谱未确认，正在同步").to_owned()));
+            }
+            let room = serde_json::from_value::<RoomView>(value.get("room").cloned().ok_or_else(|| anyhow!("服务器未返回 BP 状态"))?)?;
+            Ok(NetMsg::State(room, ClockSample {sent, received: Instant::now()}))
         }));
     }
 
@@ -913,6 +1011,11 @@ impl CompetitionPage {
         self.player_id.clear();
         self.token.clear();
         self.room = None;
+        self.bp_selection = None;
+        self.bp_queued = None;
+        self.bp_inflight = false;
+        self.bp_details = false;
+        self.bp_cards.clear();
         self.stage = Stage::Join;
         self.ready_path = None;
         self.ready_key.clear();
@@ -979,6 +1082,24 @@ impl CompetitionPage {
         self.configure_heartbeat(&room);
         self.last_state_rt = Some(self.last_rt);
         self.poll_failed = false;
+        let previous_bp = self.room.as_ref().and_then(|r| r.bp.as_ref()).map(|bp| bp.id.as_str());
+        let current_bp = room.bp.as_ref().map(|bp| bp.id.as_str());
+        if previous_bp != current_bp {
+            self.bp_selection = None;
+            self.bp_queued = None;
+            self.bp_details = false;
+            self.show_history = false;
+        }
+        if let Some(bp) = &room.bp {
+            if !bp.can_ban(&self.player_id) || self.bp_selection.is_some_and(|slot| bp.banned(slot).is_some()) {
+                self.bp_selection = None;
+            }
+            if bp.status == "drawn" && self.room.as_ref().and_then(|r| r.bp.as_ref()).is_some_and(|old| old.status != "drawn") {
+                self.set_msg("BP 抽取完成，正在准备所选谱面");
+                self.bp_details = false;
+            }
+        }
+        if room.status != "waiting" { self.bp_details = false; }
 
         let new_key = room.chart.as_ref().map(|it| it.key()).unwrap_or_default();
 
@@ -1176,6 +1297,10 @@ impl Page for CompetitionPage {
         let net = self.task.as_mut().and_then(|t| t.take());
         if let Some(result) = net {
             self.task = None;
+            if self.bp_inflight {
+                self.bp_inflight = false;
+                self.poll_timer = 10.;
+            }
             self.handle_net(result, false);
         }
         let dl = self.dl_task.as_mut().and_then(|t| t.take());
@@ -1206,6 +1331,9 @@ impl Page for CompetitionPage {
         {
             self.start_download(key);
         }
+
+        // 禁谱请求优先于下一次轮询，避免点击时恰好遇到轮询而丢失。
+        self.send_queued_ban();
 
         // 自动同步下载状态，但只有手动点击后才会发送 ready=true。
         if self.need_ready && self.task.is_none() {
@@ -1275,6 +1403,34 @@ impl Page for CompetitionPage {
             return Ok(false);
         }
         let p = touch.position;
+        if self.stage == Stage::Lobby && self.bp_visible() {
+            if hit_rect(self.btn_bp_toggle, p) {
+                self.bp_details = false;
+                return Ok(true);
+            }
+            if self.bp_can_ban() {
+                if hit_rect(self.btn_bp_confirm, p) {
+                    if let (Some(slot), Some(bp)) = (self.bp_selection, self.room.as_ref().and_then(|r| r.bp.as_ref())) {
+                        if bp.banned(slot).is_none() {
+                            self.bp_queued = Some((bp.id.clone(), slot));
+                            self.set_msg("正在提交禁谱…");
+                        }
+                    }
+                    return Ok(true);
+                }
+                if let Some(slot) = self.bp_cards.iter().position(|r| hit_rect(*r, p)) {
+                    if self.room.as_ref().and_then(|r| r.bp.as_ref()).is_some_and(|bp| bp.banned(slot).is_none()) {
+                        self.bp_selection = Some(slot);
+                    }
+                    return Ok(true);
+                }
+            }
+            return Ok(true);
+        }
+        if self.stage == Stage::Lobby && hit_rect(self.btn_bp_toggle, p) {
+            self.bp_details = true;
+            return Ok(true);
+        }
         if self.stage == Stage::Lobby && hit_rect(self.btn_history, p) {
             self.show_history = !self.show_history;
             self.history_index = self.history_count().saturating_sub(1);
@@ -1350,8 +1506,13 @@ impl Page for CompetitionPage {
         self.hit_nick = false;
         self.hit_download = false;
         self.hit_ready = false;
+        self.btn_bp_toggle = Rect::default();
+        self.btn_bp_confirm = Rect::default();
+        self.bp_cards.clear();
         if self.stage == Stage::Join {
             self.render_join(ui, body, scale);
+        } else if self.bp_visible() {
+            self.render_bp(ui, body, scale);
         } else {
             self.render_lobby(ui, body, scale);
         }
@@ -1453,11 +1614,11 @@ impl CompetitionPage {
         let lx = left.x + 0.045;
         let lw = left.w - 0.09;
 
-        text_left(ui, "现场比赛", lx, left.y + left.h * 0.10, 0.83 * scale, WHITE, lw);
-        text_left(ui, "裁判统一控制比赛流程", lx, left.y + left.h * 0.19, 0.44 * scale, MUTED, lw);
+        text_left(ui, "沉彩杯定制版", lx, left.y + left.h * 0.10, 0.83 * scale, WHITE, lw);
+        text_left(ui, "六选二禁一抽 · 同步比赛", lx, left.y + left.h * 0.19, 0.44 * scale, MUTED, lw);
         let steps = [
             ("01", "加入房间", "向裁判获取六位房间码"),
-            ("02", "等待就绪", "自动下载指定比赛谱面"),
+            ("02", "BP 与准备", "每人禁一首，抽谱后准备"),
             ("03", "同步开局", "倒计时结束自动进入游玩"),
             ("04", "成绩提交", "结算后返回房间等待下一轮"),
         ];
@@ -1500,6 +1661,75 @@ impl CompetitionPage {
         self.hit_join = valid && !waiting;
     }
 
+    fn render_bp(&mut self, ui: &mut Ui, body: Rect, scale: f32) {
+        let Some(bp) = self.room.as_ref().and_then(|r| r.bp.as_ref()).cloned() else { return; };
+        let can_ban = self.bp_can_ban();
+        let drawn = bp.status == "drawn";
+        let own_ban = bp.bans.iter().find(|ban| ban.player_id == self.player_id);
+        let x = body.x + 0.045;
+        let w = body.w - 0.09;
+        let y = |t: f32| body.y + body.h * t;
+        let violet = Color::new(0.73, 0.60, 1.0, 1.);
+        rounded(ui, body, PANEL);
+        ui.fill_rect(Rect::new(x, y(0.03), 0.05, body.h * 0.10), violet);
+        text_left(ui, &format!("沉彩杯 BP · 第 {} 轮", bp.round_number), x + 0.072, y(0.07), 0.76 * scale, WHITE, w - 0.36);
+        let count = format!("已禁 {}/2", bp.bans.len());
+        let counter = Rect::new(x+w-0.29,y(0.024),0.29,body.h*0.10);
+        if drawn {
+            self.btn_bp_toggle = counter;
+            rounded(ui, counter, BORDER);
+            text_center(ui, "返回房间", counter, 0.43 * scale, ACCENT);
+        } else {
+            rounded(ui, counter, INNER);
+            text_center(ui, &count, counter, 0.48 * scale, violet);
+        }
+        let half = (w-0.018)/2.;
+        for (i, player) in bp.players.iter().take(2).enumerate() {
+            let r = Rect::new(x+i as f32*(half+0.018),y(0.145),half,body.h*0.102);
+            let label = if bp.bans.iter().any(|b| b.player_id==player.id) {"已禁谱"} else {"待禁谱"};
+            let me = player.id == self.player_id;
+            rounded(ui,r,INNER);
+            text_left(ui,&format!("{}{}",player.name,if me {"（我）"} else {""}),r.x+0.023,r.y+r.h*0.5,0.45*scale,WHITE,r.w-0.25);
+            text_center(ui,label,Rect::new(r.x+r.w-0.23,r.y,0.21,r.h),0.40*scale,if label=="已禁谱" {GREEN} else {AMBER});
+        }
+        let gap = 0.018;
+        let cw = (w-gap*2.)/3.;
+        let ch = body.h*0.245;
+        for (slot, chart) in bp.candidates.iter().take(6).enumerate() {
+            let rect=Rect::new(x+(slot%3) as f32*(cw+gap),y(0.275)+(slot/3) as f32*(ch+body.h*0.025),cw,ch);
+            self.bp_cards.push(rect);
+            let banned=bp.banned(slot);
+            let picked=bp.picked_slot==Some(slot);
+            let selected=can_ban && self.bp_selection==Some(slot);
+            let border=if picked {GREEN} else if selected {violet} else if banned.is_some() {RED} else {BORDER};
+            rounded(ui,rect,border);
+            let inset=Rect::new(rect.x+0.003,rect.y+0.003,rect.w-0.006,rect.h-0.006);
+            rounded(ui,inset,if selected {Color::new(0.19,0.15,0.30,1.)} else {INNER});
+            let name=if chart.name.is_empty() {"未命名谱面"} else {chart.name.as_str()};
+            let label=if picked {"抽中".to_owned()} else if let Some(ban)=banned {
+                format!("{} 禁用",bp.players.iter().find(|p|p.id==ban.player_id).map_or("选手",|p|p.name.as_str()))
+            } else if selected {"已选 · 待确认".to_owned()} else if drawn {"未抽中".to_owned()} else {"可禁".to_owned()};
+            text_left(ui,&label,rect.x+0.025,rect.y+rect.h*0.22,0.38*scale,if picked {GREEN} else if banned.is_some() {RED} else if selected {violet} else {MUTED},rect.w-0.05);
+            text_left(ui,name,rect.x+0.025,rect.y+rect.h*0.52,0.57*scale,if banned.is_some() {MUTED} else {WHITE},rect.w-0.05);
+            let detail=chart.level.as_deref().filter(|s|!s.is_empty()).unwrap_or("比赛谱面");
+            text_left(ui,detail,rect.x+0.025,rect.y+rect.h*0.81,0.39*scale,MUTED,rect.w-0.05);
+        }
+        let busy=self.bp_inflight||self.bp_queued.is_some();
+        let footer=if drawn {"已随机抽中一张谱面，返回房间准备。"}
+            else if busy {"正在提交，请等待服务器确认。"}
+            else if bp.status=="awaiting_draw" {"两位选手已禁谱，等待裁判从剩余四首中随机抽取。"}
+            else if own_ban.is_some() {"你已禁谱，等待另一位选手。"}
+            else if can_ban {"点击一张想禁用的谱面，再确认禁谱。"}
+            else if self.poll_failed {"正在重连，请等待同步。"} else {"等待 BP 状态同步。"};
+        text_left(ui,footer,x,y(0.89),0.42*scale,MUTED,if can_ban||busy {w-0.54} else {w});
+        if can_ban||busy {
+            self.btn_bp_confirm=Rect::new(x+w-0.48,y(0.83),0.48,body.h*0.125);
+            let enabled=can_ban&&self.bp_selection.is_some();
+            rounded(ui,self.btn_bp_confirm,if enabled {violet} else {BORDER});
+            text_center(ui,if busy {"提交中…"} else {"确认禁谱"},self.btn_bp_confirm,0.54*scale,if enabled {BG} else {MUTED});
+        }
+    }
+
     fn render_lobby(&mut self, ui: &mut Ui, body: Rect, scale: f32) {
         let left = Rect::new(body.x, body.y, 0.85, body.h);
         let right = Rect::new(left.x + left.w + 0.025, body.y, body.w - left.w - 0.025, body.h);
@@ -1520,7 +1750,10 @@ impl CompetitionPage {
         text_left(ui, &format!("房间 {}", self.code), x, row(0.09), 0.61 * scale, WHITE, w - 0.28);
         let room = self.room.as_ref();
         let status = room.map_or("", |r| r.status.as_str());
+        let bp_mode = room.is_some_and(|r| r.bp_mode);
+        let drawn = room.and_then(|r| r.bp.as_ref()).is_some_and(|bp| bp.status == "drawn");
         let (phase, phase_color) = match status {
+            "waiting" if bp_mode && !drawn => ("等待裁判开启 BP", ACCENT),
             "waiting" => ("等待裁判", ACCENT),
             "countdown" => ("比赛即将开始", AMBER),
             "playing" => ("比赛进行中", ACCENT),
@@ -1544,9 +1777,14 @@ impl CompetitionPage {
         text_left(ui, &second_line, stage_box.x + 0.025, row(0.32),
             if status == "countdown" { 0.98 * scale } else { 0.72 * scale }, WHITE, stage_box.w - 0.05);
 
-        text_left(ui, "本轮谱面", x, row(0.455), 0.42 * scale, MUTED, w);
+        if bp_mode && drawn && status == "waiting" {
+            self.btn_bp_toggle = Rect::new(stage_box.x + stage_box.w - 0.26, row(0.17), 0.235, left.h * 0.087);
+            rounded(ui, self.btn_bp_toggle, BORDER);
+            text_center(ui, "BP 结果", self.btn_bp_toggle, 0.40 * scale, ACCENT);
+        }
+        text_left(ui, if bp_mode && drawn { "BP 抽中谱面" } else { "本轮谱面" }, x, row(0.455), 0.42 * scale, MUTED, w);
         let chart = room.and_then(|r| r.chart.as_ref());
-        text_left(ui, chart.map_or("裁判尚未选谱", |c| if c.name.is_empty() { "未命名谱面" } else { c.name.as_str() }),
+        text_left(ui, chart.map_or(if bp_mode { "等待六谱候选池" } else { "裁判尚未选谱" }, |c| if c.name.is_empty() { "未命名谱面" } else { c.name.as_str() }),
             x, row(0.535), 0.67 * scale, WHITE, w);
         let detail = chart.map(|c| {
             let level = c.level.as_deref().filter(|s| !s.is_empty()).unwrap_or("难度未知");
@@ -1748,6 +1986,23 @@ impl CompetitionPage {
 #[cfg(test)]
 mod competition_ui_tests {
     use super::*;
+
+    #[test]
+    fn bp_allows_only_eligible_unbanned_player() {
+        let mut bp = BpView {
+            status: "banning".into(), candidates: vec![RoomChart::default(); 6],
+            players: vec![BpParticipant {id: "a".into(), name: "A".into()}, BpParticipant {id: "b".into(), name: "B".into()}],
+            ..Default::default()
+        };
+        assert!(bp.can_ban("a"));
+        assert!(!bp.can_ban("other"));
+        bp.bans.push(BpBan {player_id: "a".into(), slot: 2});
+        assert!(!bp.can_ban("a"));
+        assert!(bp.can_ban("b"));
+        assert!(bp.banned(2).is_some());
+        bp.status = "awaiting_draw".into();
+        assert!(!bp.can_ban("b"));
+    }
 
     #[test]
     fn submitted_players_sort_by_score_without_promoting_unsubmitted() {
