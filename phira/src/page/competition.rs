@@ -25,8 +25,9 @@ use std::{
     io::{Seek, Write},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
+    time::Instant,
 };
 
 /// 比赛联机服务器地址
@@ -144,7 +145,7 @@ pub struct PlayerView {
     #[serde(default)]
     pub downloaded: bool,
     #[serde(default)]
-    pub online: bool,
+    pub online: Option<bool>,
     #[serde(default)]
     pub submitted: bool,
     #[serde(default)]
@@ -162,12 +163,37 @@ pub struct RoomView {
     pub status: String,
     #[serde(default)]
     pub round: i64,
+    /// 服务器可选的真实比赛轮次；round 仍仅用于协议和重置识别。
+    #[serde(default)]
+    pub round_number: Option<usize>,
+    /// 新服务端显式公布心跳能力后才启用，兼容不支持心跳的旧服务器。
+    #[serde(default)]
+    pub heartbeat_interval_ms: Option<u64>,
+    #[serde(default)]
+    pub history_available: bool,
+    #[serde(default)]
+    pub score_round_guard: bool,
+    #[serde(default)]
+    pub round_history: Option<Vec<ServerRoundView>>,
     #[serde(default)]
     pub chart: Option<RoomChart>,
     #[serde(default)]
     pub start_at: f64,
     #[serde(default)]
     pub server_time: f64,
+    #[serde(default)]
+    pub players: Vec<PlayerView>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRoundView {
+    #[serde(default)]
+    pub round_number: usize,
+    #[serde(default)]
+    pub chart_name: String,
+    #[serde(default)]
+    pub status: String,
     #[serde(default)]
     pub players: Vec<PlayerView>,
 }
@@ -190,9 +216,205 @@ struct DownloadProgress {
     importing: AtomicBool,
 }
 
+#[derive(Clone, Copy)]
+struct ClockSample {
+    sent: Instant,
+    received: Instant,
+}
+
+struct RoomClock {
+    server_ms_at_receive: f64,
+    received: Instant,
+    rtt_ms: f64,
+}
+
+impl RoomClock {
+    fn from_sample(server_ms: f64, sample: ClockSample) -> Option<Self> {
+        if !server_ms.is_finite() || server_ms <= 0. {
+            return None;
+        }
+        let rtt_ms = sample.received.saturating_duration_since(sample.sent).as_secs_f64() * 1000.;
+        Some(Self {
+            server_ms_at_receive: server_ms + rtt_ms * 0.5,
+            received: sample.received,
+            rtt_ms,
+        })
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.server_ms_at_receive + self.received.elapsed().as_secs_f64() * 1000.
+    }
+}
+
+/// 本次入房后的观测记录。服务端协议当前没有完整历史接口，
+/// 因此仅保留实际开局与观测到的成绩，不将重置/换谱当作比赛轮次。
+#[derive(Default)]
+struct RoundLog {
+    records: Vec<RoundRecord>,
+    current: Option<usize>,
+}
+
+struct RoundRecord {
+    sequence: usize,
+    server_round: i64,
+    server_number: Option<usize>,
+    chart_key: String,
+    chart_name: String,
+    start_at: f64,
+    started: bool,
+    ended: bool,
+    finished: bool,
+    players: Vec<PlayerView>,
+    local_score: Option<PlayScore>,
+}
+
+impl RoundRecord {
+    fn display_number(&self) -> usize {
+        self.server_number.unwrap_or(self.sequence)
+    }
+
+    fn merge_players(&mut self, players: &[PlayerView]) {
+        for p in players {
+            if p.id.is_empty() {
+                continue;
+            }
+            if let Some(old) = self.players.iter_mut().find(|x| x.id == p.id) {
+                let old_result = (old.submitted, old.score, old.acc);
+                *old = p.clone();
+                if old_result.0 && !p.submitted {
+                    old.submitted = true;
+                    old.score = old_result.1;
+                    old.acc = old_result.2;
+                } else if old_result.0 && p.submitted {
+                    old.score = p.score.or(old_result.1);
+                    old.acc = p.acc.or(old_result.2);
+                }
+            } else {
+                self.players.push(p.clone());
+            }
+        }
+    }
+}
+
+impl RoundLog {
+    fn current_record(&self) -> Option<&RoundRecord> {
+        self.current.and_then(|i| self.records.get(i))
+    }
+
+    fn current_sequence(&self) -> Option<usize> {
+        self.current_record().map(|r| r.sequence)
+    }
+
+    fn played_count(&self) -> usize {
+        self.records.iter().filter(|r| r.started).count()
+    }
+
+    fn close_current(&mut self) {
+        if let Some(i) = self.current.take() {
+            if !self.records[i].started {
+                // 裁判取消了还未开局的倒计时，不消耗显示轮次。
+                debug_assert_eq!(i + 1, self.records.len());
+                self.records.pop();
+            } else {
+                self.records[i].ended = true;
+            }
+        }
+    }
+
+    fn observe(&mut self, room: &RoomView) {
+        if !matches!(room.status.as_str(), "countdown" | "playing" | "finished") {
+            if room.status == "waiting" {
+                self.close_current();
+            }
+            return;
+        }
+        let chart_key = room.chart.as_ref().map(RoomChart::key).unwrap_or_default();
+        let same_round = self.current_record().is_some_and(|r| {
+            r.server_round == room.round
+                && r.chart_key == chart_key
+                && (r.start_at <= 0. || room.start_at <= 0. || (r.start_at - room.start_at).abs() < 1.)
+        });
+        if !same_round {
+            self.close_current();
+            let sequence = self.records.len() + 1;
+            self.current = Some(self.records.len());
+            self.records.push(RoundRecord {
+                sequence,
+                server_round: room.round,
+                server_number: room.round_number.filter(|n| *n > 0),
+                chart_key,
+                chart_name: room.chart.as_ref().map(|c| c.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "未知谱面".to_owned()),
+                start_at: room.start_at,
+                started: false,
+                ended: false,
+                finished: false,
+                players: Vec::new(),
+                local_score: None,
+            });
+        }
+        if let Some(i) = self.current {
+            let record = &mut self.records[i];
+            if record.start_at <= 0. && room.start_at > 0. {
+                record.start_at = room.start_at;
+            }
+            record.server_number = room.round_number.filter(|n| *n > 0).or(record.server_number);
+            record.started |= matches!(room.status.as_str(), "playing" | "finished");
+            record.finished |= room.status == "finished";
+            record.ended |= record.finished;
+            record.merge_players(&room.players);
+        }
+    }
+
+    fn mark_started(&mut self, sequence: usize) {
+        if let Some(record) = self.records.iter_mut().find(|r| r.sequence == sequence) {
+            record.started = true;
+        }
+    }
+
+    fn save_local(&mut self, sequence: usize, player_id: &str, nick: &str, score: PlayScore) {
+        if let Some(record) = self.records.iter_mut().find(|r| r.sequence == sequence) {
+            record.local_score = Some(score);
+            if !record.players.iter().any(|p| p.id == player_id) {
+                record.players.push(PlayerView { id: player_id.to_owned(), name: nick.to_owned(), ..Default::default() });
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HeartbeatView {
+    phase: &'static str,
+    round: i64,
+    received_bytes: u64,
+    total_bytes: u64,
+}
+
+struct HeartbeatSignal {
+    cancelled: AtomicBool,
+    view: Mutex<HeartbeatView>,
+    wake: tokio::sync::Notify,
+}
+
+impl HeartbeatSignal {
+    fn update(&self, phase: &'static str, round: i64, received_bytes: u64, total_bytes: u64) {
+        if let Ok(mut current) = self.view.lock() {
+            let wake = current.phase != phase || current.round != round;
+            *current = HeartbeatView { phase, round, received_bytes, total_bytes };
+            if wake {
+                self.wake.notify_one();
+            }
+        }
+    }
+
+    fn stop(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.wake.notify_one();
+    }
+}
+
 enum NetMsg {
-    Joined(JoinResp),
-    State(RoomView),
+    Joined(JoinResp, ClockSample),
+    State(RoomView, ClockSample),
     Downloaded(String, String),
     Failed(String),
 }
@@ -221,8 +443,16 @@ pub struct CompetitionPage {
     /// 上一次处理的房间轮次（用于识别「裁判重置」）
     last_round: i64,
 
-    /// 服务器时间 - 本地时间（毫秒），取多次采样中的最小值以减小网络抖动
-    offset: Option<f64>,
+    /// 低往返延迟的服务端时钟采样，基于单调时钟推进。
+    clock: Option<RoomClock>,
+    heartbeat: Option<Arc<HeartbeatSignal>>,
+    history: RoundLog,
+    server_history: Option<Vec<RoundRecord>>,
+    show_history: bool,
+    history_index: usize,
+    btn_history: Rect,
+    btn_round_prev: Rect,
+    btn_round_next: Rect,
 
     /// 当前已就绪的谱面 key 与本地路径
     ready_key: String,
@@ -240,9 +470,9 @@ pub struct CompetitionPage {
     btn_next: Rect,
 
     /// 已发起开局的轮次
-    started_round: i64,
+    started_round: Option<usize>,
     /// 已上报成绩的轮次
-    submitted_round: i64,
+    submitted_round: Option<usize>,
     /// 需要在服务器上重新确认就绪
     need_ready: bool,
     /// 上次发送 ready 的时间（节流）
@@ -277,7 +507,15 @@ impl CompetitionPage {
             poll_timer: 0.,
             last_rt: f32::NAN,
             last_round: -1,
-            offset: None,
+            clock: None,
+            heartbeat: None,
+            history: RoundLog::default(),
+            server_history: None,
+            show_history: false,
+            history_index: 0,
+            btn_history: Rect::default(),
+            btn_round_prev: Rect::default(),
+            btn_round_next: Rect::default(),
             ready_key: String::new(),
             ready_path: None,
             downloading_key: String::new(),
@@ -289,8 +527,8 @@ impl CompetitionPage {
             roster_pages: 1,
             btn_prev: Rect::default(),
             btn_next: Rect::default(),
-            started_round: -1,
-            submitted_round: -1,
+            started_round: None,
+            submitted_round: None,
             need_ready: false,
             last_ready_ms: 0.,
             last_start_try_ms: 0.,
@@ -319,29 +557,106 @@ impl CompetitionPage {
             .unwrap_or(0.)
     }
 
-    fn sync_offset(&mut self, server_time: f64) {
-        if server_time <= 0. {
-            return;
+    fn sync_clock(&mut self, server_time: f64, sample: ClockSample) {
+        let Some(candidate) = RoomClock::from_sample(server_time, sample) else { return };
+        // 用近期最小 RTT 的样本估算服务端现在的时间，避免把较慢响应当作时钟偏移。
+        if self.clock.as_ref().is_none_or(|old| candidate.rtt_ms < old.rtt_ms || old.received.elapsed().as_secs() >= 15) {
+            self.clock = Some(candidate);
         }
-        let sample = server_time - Self::local_now_ms();
-        // 网络往返只会让 serverTime 显得更晚，取最小值最接近真实偏移
-        self.offset = Some(match self.offset {
-            Some(old) if old <= sample => old,
-            _ => sample,
-        });
     }
 
     fn remaining_ms(&self) -> f64 {
-        if self.offset.is_none() {
-            // 还没完成对时，绝不提前开局
-            return f64::INFINITY;
-        }
-        if let (Some(room), Some(offset)) = (&self.room, self.offset) {
-            if room.start_at > 0. {
-                return room.start_at - (Self::local_now_ms() + offset);
+        match (&self.room, &self.clock) {
+            (Some(room), Some(clock)) if room.start_at.is_finite() && room.start_at > 0. => {
+                room.start_at - clock.now_ms()
             }
+            _ => f64::INFINITY,
         }
-        0.
+    }
+
+    fn history_count(&self) -> usize {
+        self.server_history.as_ref().map(Vec::len).unwrap_or_else(|| self.history.played_count())
+    }
+
+    fn round_label(&self) -> String {
+        if let Some(record) = self.history.current_record() {
+            if let Some(n) = record.server_number {
+                return format!("第 {n} 轮");
+            }
+            return format!("本次第 {} 轮", record.sequence);
+        }
+        if let Some(n) = self.room.as_ref().and_then(|r| r.round_number).filter(|n| *n > 0) {
+            return format!("待开第 {n} 轮");
+        }
+        format!("本次待开第 {} 轮", self.history.played_count() + 1)
+    }
+
+    fn configure_heartbeat(&mut self, room: &RoomView) {
+        let Some(interval) = room.heartbeat_interval_ms.filter(|i| (1000..=60_000).contains(i)) else {
+            if let Some(signal) = self.heartbeat.take() {
+                signal.stop();
+            }
+            return;
+        };
+        if self.heartbeat.is_some() || self.player_id.is_empty() || self.token.is_empty() {
+            return;
+        }
+        let signal = Arc::new(HeartbeatSignal {
+            cancelled: AtomicBool::new(false),
+            view: Mutex::new(HeartbeatView { phase: "waiting", round: room.round, received_bytes: 0, total_bytes: 0 }),
+            wake: tokio::sync::Notify::new(),
+        });
+        self.heartbeat = Some(Arc::clone(&signal));
+        let (code, player_id, token) = (self.code.clone(), self.player_id.clone(), self.token.clone());
+        Task::new(async move {
+            // 低频后台请求在游玩时仍可运行，不阻塞游戏主线程。
+            let delay = std::time::Duration::from_millis(interval.clamp(2000, 15_000));
+            while !signal.cancelled.load(Ordering::Relaxed) {
+                let view = match signal.view.lock() {
+                    Ok(view) => *view,
+                    Err(_) => break,
+                };
+                let _ = CLIENT
+                    .post(format!("{SERVER}/api/rooms/{code}/heartbeat"))
+                    .timeout(std::time::Duration::from_secs(5))
+                    .json(&serde_json::json!({
+                        "playerId": player_id,
+                        "token": token,
+                        "phase": view.phase,
+                        "round": view.round,
+                        "receivedBytes": view.received_bytes,
+                        "totalBytes": view.total_bytes,
+                    }))
+                    .send()
+                    .await;
+                if signal.cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                let _ = tokio::time::timeout(delay, signal.wake.notified()).await;
+            }
+        });
+    }
+
+    fn update_heartbeat_phase(&self) {
+        let Some(signal) = &self.heartbeat else { return };
+        let Some(room) = &self.room else { return };
+        let (phase, received, total) = if let Some(progress) = &self.progress {
+            (if progress.importing.load(Ordering::Relaxed) { "importing" } else { "downloading" },
+                progress.received.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed))
+        } else if self.my_player().is_some_and(|p| p.submitted) {
+            ("submitted", 0, 0)
+        } else if self.submitted_round.is_some() && self.submitted_round == self.history.current_sequence() {
+            ("awaiting_confirmation", 0, 0)
+        } else if self.started_round.is_some() && self.started_round == self.history.current_sequence() {
+            ("returned", 0, 0)
+        } else if !self.failed_key.is_empty() && self.failed_key == self.chart_key() {
+            ("download_failed", 0, 0)
+        } else if self.ready_path.is_some() {
+            ("ready", 0, 0)
+        } else {
+            ("waiting", 0, 0)
+        };
+        signal.update(phase, room.round, received, total);
     }
 
     fn my_player(&self) -> Option<&PlayerView> {
@@ -375,6 +690,7 @@ impl CompetitionPage {
         self.nick = nick.clone();
         let url = format!("{}/api/rooms/{}/join", SERVER, self.code);
         self.task = Some(Task::new(async move {
+            let sent = Instant::now();
             let resp = CLIENT
                 .post(&url)
                 .json(&serde_json::json!({ "name": nick }))
@@ -391,7 +707,7 @@ impl CompetitionPage {
                 return Ok(NetMsg::Failed(msg));
             }
             let resp: JoinResp = serde_json::from_str(&text).map_err(|e| anyhow!("解析失败: {e}"))?;
-            Ok(NetMsg::Joined(resp))
+            Ok(NetMsg::Joined(resp, ClockSample { sent, received: Instant::now() }))
         }));
         self.set_msg("正在加入…");
     }
@@ -401,15 +717,19 @@ impl CompetitionPage {
             return;
         }
         let url = format!("{}/api/rooms/{}/state", SERVER, self.code);
+        let include_history = self.show_history && self.room.as_ref().is_some_and(|r| r.history_available);
         self.task = Some(Task::new(async move {
-            let resp = CLIENT
-                .get(&url)
-                .send()
+            let sent = Instant::now();
+            let mut request = CLIENT.get(&url);
+            if include_history {
+                request = request.query(&[("includeHistory", "1")]);
+            }
+            let resp = request.send()
                 .await
                 .map_err(|e| anyhow!("网络错误: {e}"))?
                 .error_for_status()?;
             let room: RoomView = resp.json().await.map_err(|e| anyhow!("解析失败: {e}"))?;
-            Ok(NetMsg::State(room))
+            Ok(NetMsg::State(room, ClockSample { sent, received: Instant::now() }))
         }));
     }
 
@@ -420,15 +740,20 @@ impl CompetitionPage {
             return;
         }
         self.need_ready = false;
+        let guard = self.room.as_ref().filter(|r| r.score_round_guard).map(|r| r.round);
         Task::new(async move {
+            let mut payload = serde_json::json!({
+                "playerId": player_id,
+                "token": token,
+                "ready": ready,
+                "downloaded": ready,
+            });
+            if let Some(round) = guard {
+                payload["round"] = serde_json::json!(round);
+            }
             let _ = CLIENT
                 .post(format!("{SERVER}/api/rooms/{code}/ready"))
-                .json(&serde_json::json!({
-                    "playerId": player_id,
-                    "token": token,
-                    "ready": ready,
-                    "downloaded": ready,
-                }))
+                .json(&payload)
                 .send()
                 .await;
         });
@@ -481,20 +806,22 @@ impl CompetitionPage {
 
     /// 上报成绩（每轮一次）
     fn submit_score(&mut self, score: PlayScore) {
-        let round = self.room.as_ref().map(|it| it.round).unwrap_or(0);
-        if self.submitted_round == round && round >= 0 {
+        let Some(sequence) = self.started_round else { return };
+        self.history.save_local(sequence, &self.player_id, &self.nick, score.clone());
+        if self.submitted_round == Some(sequence) || self.player_id.is_empty() {
             return;
         }
-        if self.player_id.is_empty() {
+        // 旧轮成绩不能误提交到已被裁判重置的新轮。
+        if self.history.current_sequence() != Some(sequence) {
+            self.set_msg("轮次已切换：成绩保留在本地历史，未提交到新轮");
             return;
         }
-        self.submitted_round = round;
+        self.submitted_round = Some(sequence);
         let (code, player_id, token) = (self.code.clone(), self.player_id.clone(), self.token.clone());
+        let guard = self.room.as_ref().filter(|r| r.score_round_guard).map(|r| (r.round, r.start_at));
         self.set_msg("正在上报成绩…");
         Task::new(async move {
-            let _ = CLIENT
-                .post(format!("{SERVER}/api/rooms/{code}/score"))
-                .json(&serde_json::json!({
+            let mut payload = serde_json::json!({
                     "playerId": player_id,
                     "token": token,
                     "acc": score.acc,
@@ -505,7 +832,14 @@ impl CompetitionPage {
                     "bad": score.bad,
                     "miss": score.miss,
                     "std": score.std,
-                }))
+            });
+            if let Some((round, start_at)) = guard {
+                payload["round"] = serde_json::json!(round);
+                payload["startAt"] = serde_json::json!(start_at);
+            }
+            let _ = CLIENT
+                .post(format!("{SERVER}/api/rooms/{code}/score"))
+                .json(&payload)
                 .send()
                 .await;
         });
@@ -537,9 +871,16 @@ impl CompetitionPage {
         self.downloading_key.clear();
         self.failed_key.clear();
         self.progress = None;
-        self.started_round = -1;
-        self.submitted_round = -1;
-        self.offset = None;
+        self.started_round = None;
+        self.submitted_round = None;
+        self.clock = None;
+        if let Some(signal) = self.heartbeat.take() {
+            signal.stop();
+        }
+        self.history = RoundLog::default();
+        self.server_history = None;
+        self.show_history = false;
+        self.history_index = 0;
         self.last_state_rt = None;
         self.poll_failed = false;
         self.roster_page = 0;
@@ -550,8 +891,41 @@ impl CompetitionPage {
         self.poll_timer = 0.;
     }
 
-    fn handle_state(&mut self, mut room: RoomView) {
-        self.sync_offset(room.server_time);
+    fn handle_state(&mut self, mut room: RoomView, sample: ClockSample) {
+        self.sync_clock(room.server_time, sample);
+        self.history.observe(&room);
+        if let Some(records) = room.round_history.take() {
+            let first = self.server_history.is_none();
+            let mut history: Vec<_> = records.into_iter().filter(|r| r.round_number > 0).map(|mut r| {
+                let local_score = self.history.records.iter()
+                    .find(|local| local.server_number == Some(r.round_number))
+                    .and_then(|local| local.local_score.clone());
+                if local_score.is_some() && !r.players.iter().any(|p| p.id == self.player_id) {
+                    r.players.push(PlayerView { id: self.player_id.clone(), name: self.nick.clone(), ..Default::default() });
+                }
+                RoundRecord {
+                    sequence: r.round_number,
+                    server_round: -1,
+                    server_number: Some(r.round_number),
+                    chart_key: String::new(),
+                    chart_name: r.chart_name,
+                    start_at: 0.,
+                    started: true,
+                    ended: r.status != "playing",
+                    finished: r.status == "finished",
+                    players: r.players,
+                    local_score,
+                }
+            }).collect();
+            history.sort_by_key(|r| r.sequence);
+            history.dedup_by_key(|r| r.sequence);
+            if first && self.show_history {
+                self.history_index = history.len().saturating_sub(1);
+                self.roster_page = 0;
+            }
+            self.server_history = Some(history);
+        }
+        self.configure_heartbeat(&room);
         self.last_state_rt = Some(self.last_rt);
         self.poll_failed = false;
 
@@ -565,8 +939,6 @@ impl CompetitionPage {
             if self.ready_path.is_some() && self.ready_key != new_key {
                 self.ready_path = None;
                 self.ready_key.clear();
-                self.started_round = -1;
-                self.submitted_round = -1;
                 self.failed_key.clear();
             }
             // 正在下载的谱面已过期 → 取消，避免把旧谱标成就绪
@@ -585,8 +957,6 @@ impl CompetitionPage {
                 self.ready_key.clear();
                 self.failed_key.clear();
             }
-            self.started_round = -1;
-            self.submitted_round = -1;
             self.last_round = room.round;
         } else if room.round != self.last_round && room.status != "waiting" {
             self.last_round = room.round;
@@ -602,11 +972,6 @@ impl CompetitionPage {
             }
         }
 
-        // 4. 房间回到 waiting → 允许下一轮开局
-        if room.status == "waiting" && self.started_round >= 0 {
-            self.started_round = -1;
-        }
-
         room.code = if room.code.is_empty() { self.code.clone() } else { room.code };
         self.room = Some(room);
     }
@@ -614,7 +979,7 @@ impl CompetitionPage {
     /// 统一处理网络任务结果
     fn handle_net(&mut self, result: Result<NetMsg>, download: bool) {
         match result {
-            Ok(NetMsg::Joined(resp)) => {
+            Ok(NetMsg::Joined(resp, sample)) => {
                 if resp.player_id.is_empty() {
                     self.set_msg("加入失败：服务器返回为空");
                 } else {
@@ -630,12 +995,12 @@ impl CompetitionPage {
                         });
                     });
                     if let Some(room) = resp.room {
-                        self.handle_state(room);
+                        self.handle_state(room, sample);
                     }
                 }
             }
-            Ok(NetMsg::State(room)) => {
-                self.handle_state(room);
+            Ok(NetMsg::State(room, sample)) => {
+                self.handle_state(room, sample);
             }
             Ok(NetMsg::Downloaded(key, path)) => {
                 self.progress = None;
@@ -686,6 +1051,14 @@ impl CompetitionPage {
             });
         });
         true
+    }
+}
+
+impl Drop for CompetitionPage {
+    fn drop(&mut self) {
+        if let Some(signal) = self.heartbeat.take() {
+            signal.stop();
+        }
     }
 }
 
@@ -749,10 +1122,12 @@ impl Page for CompetitionPage {
             self.push_ready(ready);
         }
 
-        // 轮询（0.8s 一次；游玩时本页不 update，自然停止轮询）
+        // 等待/倒计时阶段加快轮询，减少收到倒计时的延迟。其余阶段降低请求频率。
+        // 游玩时本页不 update，暂不提供服务端心跳。
+        let interval = if self.poll_failed { 1.0 } else if self.room.as_ref().is_some_and(|r| matches!(r.status.as_str(), "waiting" | "countdown")) { 0.25 } else { 0.65 };
         if self.task.is_none() {
             self.poll_timer += dt;
-            if self.poll_timer > 0.8 {
+            if self.poll_timer >= interval {
                 self.poll_timer = 0.;
                 self.start_poll();
             }
@@ -764,20 +1139,28 @@ impl Page for CompetitionPage {
             self.submit_score(score);
         }
 
+        self.update_heartbeat_phase();
+
         // 倒计时结束 / 服务器已开局 → 自动进入游玩（无需玩家再点一次）
         if let Some(room) = &self.room {
-            let round = room.round;
+            let sequence = self.history.current_sequence();
             let should_start = match room.status.as_str() {
                 "playing" => true,
                 "countdown" => self.remaining_ms() <= 0.,
                 _ => false,
             };
-            if should_start && self.started_round != round && self.ready_path.is_some() {
+            if should_start && sequence.is_some() && self.started_round != sequence && self.ready_path.is_some() {
                 let now = Self::local_now_ms();
                 if now - self.last_start_try_ms > 1000. {
                     self.last_start_try_ms = now;
                     if self.try_start_play(s) {
-                        self.started_round = round;
+                        self.started_round = sequence;
+                        if let Some(sequence) = sequence {
+                            self.history.mark_started(sequence);
+                        }
+                        if let (Some(signal), Some(room)) = (&self.heartbeat, &self.room) {
+                            signal.update("playing", room.round, 0, 0);
+                        }
                     } else {
                         self.set_msg("谱面读取失败，正在重试…");
                     }
@@ -800,6 +1183,24 @@ impl Page for CompetitionPage {
             return Ok(false);
         }
         let p = touch.position;
+        if self.stage == Stage::Lobby && hit_rect(self.btn_history, p) {
+            self.show_history = !self.show_history;
+            self.history_index = self.history_count().saturating_sub(1);
+            self.roster_page = 0;
+            return Ok(true);
+        }
+        if self.stage == Stage::Lobby && self.show_history {
+            if self.history_index > 0 && hit_rect(self.btn_round_prev, p) {
+                self.history_index -= 1;
+                self.roster_page = 0;
+                return Ok(true);
+            }
+            if self.history_index + 1 < self.history_count() && hit_rect(self.btn_round_next, p) {
+                self.history_index += 1;
+                self.roster_page = 0;
+                return Ok(true);
+            }
+        }
         if self.stage == Stage::Lobby && self.roster_pages > 1 {
             if self.roster_page > 0 && hit_rect(self.btn_prev, p) {
                 self.roster_page -= 1;
@@ -909,10 +1310,17 @@ fn block(r: Rect, from: f32, to: f32, pad: f32) -> Rect {
     Rect::new(r.x + pad, r.y + r.h * from, r.w - 2. * pad, r.h * (to - from))
 }
 
-fn player_status(p: &PlayerView) -> (&'static str, Color) {
+fn presence_reliable(players: &[PlayerView], my_id: &str, fresh: bool) -> bool {
+    // 服务端未提供 online 或未实现 HTTP 玩家心跳时，不将未知状态当作离线。
+    let reported_online = players.iter().any(|p| p.online == Some(true));
+    let contradictory = fresh && players.iter().any(|p| p.id == my_id && p.online == Some(false));
+    reported_online && !contradictory
+}
+
+fn player_status(p: &PlayerView, reliable: bool) -> (&'static str, Color) {
     if p.submitted {
         ("已提交", GREEN)
-    } else if !p.online {
+    } else if reliable && p.online == Some(false) {
         ("离线", MUTED)
     } else if p.ready {
         ("已就绪", GREEN)
@@ -1027,13 +1435,15 @@ impl CompetitionPage {
         rounded(ui, stage_box, INNER);
         let countdown = self.remaining_ms();
         let second_line = if status == "countdown" {
-            if !fresh || !countdown.is_finite() { "正在同步时间".to_owned() }
+            if !countdown.is_finite() { "正在同步时间".to_owned() }
+            else if countdown > 10_000. { "准备倒计时".to_owned() }
             else if countdown > 0. { format!("{:.0} 秒", (countdown / 1000.).ceil()) }
             else { "正在进入比赛".to_owned() }
-        } else if let Some(r) = room {
-            format!("轮次 {}", r.round)
+        } else if room.is_some() {
+            self.round_label()
         } else { "正在同步".to_owned() };
-        text_left(ui, phase, stage_box.x + 0.025, row(0.215), 0.44 * scale, phase_color, stage_box.w - 0.05);
+        let heading = if status == "countdown" { format!("{} · 即将开始", self.round_label()) } else { phase.to_owned() };
+        text_left(ui, &heading, stage_box.x + 0.025, row(0.215), 0.44 * scale, phase_color, stage_box.w - 0.05);
         text_left(ui, &second_line, stage_box.x + 0.025, row(0.32),
             if status == "countdown" { 0.98 * scale } else { 0.72 * scale }, WHITE, stage_box.w - 0.05);
 
@@ -1089,7 +1499,7 @@ impl CompetitionPage {
                 let acc = p.acc.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_owned());
                 (format!("{score} 分  ·  {acc}"), GREEN)
             }
-            _ if room.is_some_and(|r| self.submitted_round == r.round && r.round >= 0) => ("成绩待服务器确认".to_owned(), AMBER),
+            _ if self.submitted_round.is_some() && self.submitted_round == self.history.current_sequence() => ("成绩待服务器确认".to_owned(), AMBER),
             Some(p) if p.ready && ready => ("已确认就绪，请等待裁判".to_owned(), GREEN),
             _ if ready => ("等待服务器确认就绪".to_owned(), AMBER),
             _ if failed => ("请重试下载或联系裁判".to_owned(), RED),
@@ -1098,20 +1508,75 @@ impl CompetitionPage {
         text_left(ui, "我的状态", x, row(0.835), 0.38 * scale, MUTED, w);
         text_left(ui, &self_status.0, x, row(0.92), 0.49 * scale, self_status.1, w);
 
-        let players: &[PlayerView] = room.map_or(&[], |r| r.players.as_slice());
+        let live_players: &[PlayerView] = room.map_or(&[], |r| r.players.as_slice());
+        let history_count = self.history_count();
+        self.history_index = self.history_index.min(history_count.saturating_sub(1));
+        let history_record = if self.show_history {
+            if let Some(history) = &self.server_history {
+                history.get(self.history_index)
+            } else {
+                self.history.records.iter().filter(|r| r.started).nth(self.history_index)
+            }
+        } else {
+            None
+        };
+        let players: &[PlayerView] = if self.show_history {
+            history_record.map_or(&[], |r| r.players.as_slice())
+        } else {
+            live_players
+        };
         let total = players.len();
-        let online = players.iter().filter(|p| p.online).count();
+        let reliable = fresh && presence_reliable(live_players, &self.player_id, fresh);
+        let online = live_players.iter().filter(|p| p.online == Some(true)).count();
+        let online_known = live_players.iter().filter(|p| p.online.is_some()).count();
         let ready_n = players.iter().filter(|p| p.ready).count();
         let submitted = players.iter().filter(|p| p.submitted).count();
         let rx = right.x + 0.033;
         let rw = right.w - 0.066;
         let ry = |fraction: f32| right.y + right.h * fraction;
-        text_left(ui, &format!("选手名单  {total}"), rx, ry(0.09), 0.63 * scale, WHITE, rw);
-        let stat_w = rw / 3.;
-        for (i, (label, value, color)) in [("在线", online, ACCENT), ("就绪", ready_n, GREEN), ("交卷", submitted, AMBER)].iter().enumerate() {
-            let r = Rect::new(rx + i as f32 * stat_w, ry(0.16), stat_w - 0.008, right.h * 0.137);
-            rounded(ui, r, INNER);
-            text_center(ui, &format!("{label} {value}/{total}"), r, 0.37 * scale, *color);
+
+        self.btn_history = Rect::new(rx + rw - 0.235, ry(0.035), 0.235, right.h * 0.108);
+        rounded(ui, self.btn_history, if self.show_history { ACCENT } else { BORDER });
+        text_center(ui, if self.show_history { "返回本轮" } else { "历史成绩" }, self.btn_history, 0.38 * scale, if self.show_history { BG } else { WHITE });
+        text_left(ui, &if self.show_history { (if self.server_history.is_some() { "服务器历史" } else { "本次历史（本地）" }).to_owned() } else { format!("选手名单  {total}") }, rx, ry(0.09), 0.51 * scale, WHITE, rw - 0.25);
+
+        if self.show_history {
+            let nav_h = right.h * 0.137;
+            let nav_w = 0.15;
+            self.btn_round_prev = Rect::new(rx, ry(0.16), nav_w, nav_h);
+            self.btn_round_next = Rect::new(rx + rw - nav_w, ry(0.16), nav_w, nav_h);
+            rounded(ui, self.btn_round_prev, if self.history_index > 0 { BORDER } else { INNER });
+            rounded(ui, self.btn_round_next, if self.history_index + 1 < history_count { BORDER } else { INNER });
+            text_center(ui, "上轮", self.btn_round_prev, 0.38 * scale, if self.history_index > 0 { WHITE } else { MUTED });
+            text_center(ui, "下轮", self.btn_round_next, 0.38 * scale, if self.history_index + 1 < history_count { WHITE } else { MUTED });
+            let mid = Rect::new(rx + nav_w + 0.008, ry(0.16), rw - 2. * nav_w - 0.016, nav_h);
+            rounded(ui, mid, INNER);
+            if let Some(record) = history_record {
+                let round_state = if record.finished { "已结束" } else if record.ended { "记录可能不全" } else { "进行中" };
+                text_center(ui, &format!("第 {} 轮  ·  {}", record.display_number(), round_state), block(mid, 0.0, 0.5, 0.005), 0.37 * scale, ACCENT);
+                text_center(ui, &record.chart_name, block(mid, 0.5, 1., 0.005), 0.37 * scale, WHITE);
+            } else {
+                text_center(ui, "暂无开局记录", mid, 0.39 * scale, MUTED);
+            }
+        } else {
+            let online_text = if reliable && online_known == total {
+                format!("在线 {online}/{total}")
+            } else if reliable {
+                format!("在线 {online}+")
+            } else {
+                "在线 未确认".to_owned()
+            };
+            let stats = [
+                (online_text, if reliable { ACCENT } else { MUTED }),
+                (format!("就绪 {ready_n}/{total}"), GREEN),
+                (format!("交卷 {submitted}/{total}"), AMBER),
+            ];
+            let stat_w = rw / 3.;
+            for (i, (label, color)) in stats.iter().enumerate() {
+                let r = Rect::new(rx + i as f32 * stat_w, ry(0.16), stat_w - 0.008, right.h * 0.137);
+                rounded(ui, r, INNER);
+                text_center(ui, label, r, 0.37 * scale, *color);
+            }
         }
 
         let name_w = rw * 0.42;
@@ -1125,12 +1590,12 @@ impl CompetitionPage {
         let mut sorted: Vec<&PlayerView> = players.iter().collect();
         sorted.sort_by(|a, b| roster_order(a, b));
         let available = right.h * 0.445;
-        let per_page = ((available / (0.095 * scale)).floor() as usize).clamp(1, 8);
+        let per_page = ((available / (0.078 * scale)).floor() as usize).clamp(1, 8);
         self.roster_pages = total.div_ceil(per_page).max(1);
         self.roster_page = self.roster_page.min(self.roster_pages - 1);
         let row_h = available / per_page as f32;
         if sorted.is_empty() {
-            text_center(ui, "等待选手加入", block(right, 0.38, 0.82, 0.033), 0.5 * scale, MUTED);
+            text_center(ui, if self.show_history { "暂无可显示的成绩" } else { "等待选手加入" }, block(right, 0.38, 0.82, 0.033), 0.5 * scale, MUTED);
         }
         for (i, p) in sorted.iter().skip(self.roster_page * per_page).take(per_page).enumerate() {
             let yy = ry(0.38) + i as f32 * row_h;
@@ -1139,13 +1604,24 @@ impl CompetitionPage {
             rounded(ui, r, if is_me { BORDER } else { INNER });
             let name = if is_me { format!("{}（我）", p.name) } else { p.name.clone() };
             text_left(ui, &name, rx + 0.009, yy + r.h * 0.5, 0.43 * scale, if is_me { ACCENT } else { WHITE }, name_w - 0.019);
-            let (label, color) = player_status(p);
+            let own_local = if is_me && !p.submitted {
+                history_record.and_then(|record| record.local_score.as_ref())
+            } else {
+                None
+            };
+            let (label, color) = if self.show_history {
+                if p.submitted { ("已确认", GREEN) }
+                else if own_local.is_some() { ("本地成绩", AMBER) }
+                else { ("未记录", MUTED) }
+            } else {
+                player_status(p, reliable && !is_me)
+            };
             text_left(ui, label, rx + name_w, yy + r.h * 0.5, 0.36 * scale, color, state_w - 0.01);
-            if p.submitted {
-                let score = p.score.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".to_owned());
-                let acc = p.acc.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_owned());
-                text_left(ui, &score, score_x, yy + r.h * 0.26, 0.42 * scale, WHITE, score_w - 0.006);
-                text_left(ui, &acc, score_x, yy + r.h * 0.75, 0.33 * scale, MUTED, score_w - 0.006);
+            if p.submitted || own_local.is_some() {
+                let score = p.score.filter(|v| p.submitted && v.is_finite()).or_else(|| own_local.map(|s| s.score)).map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".to_owned());
+                let acc = p.acc.filter(|v| p.submitted && v.is_finite()).or_else(|| own_local.map(|s| s.acc)).map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_owned());
+                text_left(ui, &score, score_x, yy + r.h * 0.26, 0.40 * scale, WHITE, score_w - 0.006);
+                text_left(ui, &acc, score_x, yy + r.h * 0.75, 0.32 * scale, MUTED, score_w - 0.006);
             } else {
                 text_left(ui, "—", score_x, yy + r.h * 0.5, 0.41 * scale, MUTED, score_w);
             }
@@ -1181,13 +1657,78 @@ mod competition_ui_tests {
     }
 
     #[test]
-    fn status_prioritizes_submission_and_connection() {
-        let mut p = PlayerView { ready: true, ..Default::default() };
-        assert_eq!(player_status(&p).0, "离线");
-        p.online = true;
-        assert_eq!(player_status(&p).0, "已就绪");
+    fn unknown_presence_is_not_offline() {
+        let mut p = PlayerView { id: "me".into(), ready: true, ..Default::default() };
+        assert_eq!(player_status(&p, false).0, "已就绪");
+        assert!(!presence_reliable(&[p.clone()], "me", true));
+        p.online = Some(false);
+        assert_eq!(player_status(&p, false).0, "已就绪");
+        assert_eq!(player_status(&p, true).0, "离线");
+        assert!(!presence_reliable(&[p.clone()], "me", true));
+        p.online = Some(true);
+        assert!(presence_reliable(&[p.clone()], "me", true));
         p.submitted = true;
-        p.online = false;
-        assert_eq!(player_status(&p).0, "已提交");
+        p.online = Some(false);
+        assert_eq!(player_status(&p, true).0, "已提交");
+    }
+
+    fn room(status: &str, round: i64, start_at: f64) -> RoomView {
+        RoomView {
+            status: status.to_owned(),
+            round,
+            start_at,
+            chart: Some(RoomChart { id: serde_json::json!("chart"), name: "Round chart".to_owned(), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resets_and_cancelled_countdowns_do_not_consume_rounds() {
+        let mut history = RoundLog::default();
+        history.observe(&room("waiting", 5, 0.));
+        history.observe(&room("waiting", 6, 0.));
+        assert_eq!(history.played_count(), 0);
+        history.observe(&room("countdown", 7, 10000.));
+        assert_eq!(history.current_sequence(), Some(1));
+        history.observe(&room("waiting", 8, 0.));
+        assert_eq!(history.records.len(), 0);
+        history.observe(&room("playing", 9, 21000.));
+        assert_eq!(history.current_sequence(), Some(1));
+        history.observe(&room("finished", 9, 21000.));
+        history.observe(&room("waiting", 10, 0.));
+        history.observe(&room("countdown", 10, 40000.));
+        assert_eq!(history.current_sequence(), Some(2));
+        history.mark_started(2);
+        assert_eq!(history.played_count(), 2);
+    }
+
+    #[test]
+    fn recorded_scores_survive_room_reset_and_missing_snapshots() {
+        let mut history = RoundLog::default();
+        let mut state = room("playing", 13, 10000.);
+        state.players = vec![PlayerView { id: "a".into(), submitted: true, score: Some(950000.), acc: Some(99.), ..Default::default() }];
+        history.observe(&state);
+        state.players[0].submitted = false;
+        state.players[0].score = None;
+        state.players[0].acc = None;
+        state.status = "finished".into();
+        history.observe(&state);
+        history.observe(&room("waiting", 14, 0.));
+        assert_eq!(history.records[0].players[0].score, Some(950000.));
+        assert_eq!(history.records[0].players[0].acc, Some(99.));
+        assert!(history.records[0].players[0].submitted);
+        history.save_local(1, "b", "Player", PlayScore { score: 12345., ..Default::default() });
+        assert_eq!(history.records[0].local_score.as_ref().unwrap().score, 12345.);
+    }
+
+    #[test]
+    fn clock_uses_half_rtt_and_rejects_missing_timestamp() {
+        let sent = Instant::now();
+        let received = sent + std::time::Duration::from_millis(100);
+        let sample = ClockSample { sent, received };
+        let clock = RoomClock::from_sample(10000., sample).unwrap();
+        assert_eq!(clock.rtt_ms, 100.);
+        assert_eq!(clock.server_ms_at_receive, 10050.);
+        assert!(RoomClock::from_sample(0., sample).is_none());
     }
 }
