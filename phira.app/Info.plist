@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Phiraccb</string>
+	<string>Phira-competition沉彩杯定制版</string>
 	<key>CFBundleExecutable</key>
 	<string>phira-main</string>
 	<key>CFBundleIdentifier</key>
