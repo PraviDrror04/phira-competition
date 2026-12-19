@@ -1,7 +1,7 @@
-//! 比赛模式：加入房间 → 自动下载谱面 → 统一倒计时 → 自动开局 → 自动上报成绩 → 回到房间。
+//! 比赛模式：加入房间 → 自动下载谱面 → 手动准备 → 统一倒计时 → 自动开局 → 自动上报成绩 → 回到房间。
 //!
 //! 与比赛服务端（`SERVER`）通过 HTTP 通信，轮询房间状态；
-//! 游玩时页面不再 update，因此不会有额外网络开销。
+//! 游玩时后台认证心跳继续运行，页面轮询暂停。
 
 use crate::{
     get_data, get_data_mut, save_data,
@@ -416,6 +416,7 @@ enum NetMsg {
     Joined(JoinResp, ClockSample),
     State(RoomView, ClockSample),
     Downloaded(String, String),
+    ReadyApplied { round: i64, key: String, ready: bool, downloaded: bool, error: Option<String> },
     Failed(String),
 }
 
@@ -473,8 +474,12 @@ pub struct CompetitionPage {
     started_round: Option<usize>,
     /// 已上报成绩的轮次
     submitted_round: Option<usize>,
-    /// 需要在服务器上重新确认就绪
+    /// 只有玩家点击「准备」才可设为 true；下载完毕只同步 downloaded。
+    desired_ready: bool,
+    /// 本轮至少有一次手动准备；开赛锁定时使用服务器最终确认的状态。
+    manual_approved: bool,
     need_ready: bool,
+    ready_inflight: bool,
     /// 上次发送 ready 的时间（节流）
     last_ready_ms: f64,
     /// 上次尝试开局的时刻（节流）
@@ -487,6 +492,8 @@ pub struct CompetitionPage {
     btn_code: Rect,
     btn_nick: Rect,
     btn_download: Rect,
+    btn_ready: Rect,
+    hit_ready: bool,
     hit_join: bool,
     hit_code: bool,
     hit_nick: bool,
@@ -529,7 +536,10 @@ impl CompetitionPage {
             btn_next: Rect::default(),
             started_round: None,
             submitted_round: None,
+            desired_ready: false,
+            manual_approved: false,
             need_ready: false,
+            ready_inflight: false,
             last_ready_ms: 0.,
             last_start_try_ms: 0.,
             msg: String::new(),
@@ -538,6 +548,8 @@ impl CompetitionPage {
             btn_code: Rect::new(0., 0., 0., 0.),
             btn_nick: Rect::new(0., 0., 0., 0.),
             btn_download: Rect::new(0., 0., 0., 0.),
+            btn_ready: Rect::default(),
+            hit_ready: false,
             hit_join: false,
             hit_code: false,
             hit_nick: false,
@@ -651,7 +663,7 @@ impl CompetitionPage {
             ("returned", 0, 0)
         } else if !self.failed_key.is_empty() && self.failed_key == self.chart_key() {
             ("download_failed", 0, 0)
-        } else if self.ready_path.is_some() {
+        } else if self.my_player().is_some_and(|p| p.ready) && self.desired_ready && self.local_downloaded() {
             ("ready", 0, 0)
         } else {
             ("waiting", 0, 0)
@@ -670,6 +682,24 @@ impl CompetitionPage {
             .and_then(|it| it.chart.as_ref())
             .map(|it| it.key())
             .unwrap_or_default()
+    }
+
+    fn local_downloaded(&self) -> bool {
+        let key = self.chart_key();
+        self.ready_path.is_some() && !key.is_empty() && self.ready_key == key
+    }
+
+    fn toggle_ready(&mut self) {
+        if !self.room.as_ref().is_some_and(|r| r.status == "waiting") || !self.local_downloaded()
+            || self.ready_inflight || self.need_ready {
+            return;
+        }
+        self.desired_ready = !self.desired_ready;
+        if self.desired_ready {
+            self.manual_approved = true;
+        }
+        self.need_ready = true;
+        self.set_msg(if self.desired_ready { "正在确认准备…" } else { "正在取消准备…" });
     }
 
     fn start_join(&mut self) {
@@ -733,30 +763,48 @@ impl CompetitionPage {
         }));
     }
 
-    /// 通知服务器自己已就绪
-    fn push_ready(&mut self, ready: bool) {
-        let (code, player_id, token) = (self.code.clone(), self.player_id.clone(), self.token.clone());
-        if player_id.is_empty() {
+    /// 与房间轮询共用一个任务槽，避免旧轮询响应覆盖最新准备操作。
+    fn push_ready(&mut self) {
+        if self.task.is_some() || self.player_id.is_empty() || !self.need_ready {
             return;
         }
+        let Some(room) = &self.room else { return };
+        if room.status != "waiting" {
+            self.need_ready = false;
+            return;
+        }
+        let round = room.round;
+        let key = self.chart_key();
+        let downloaded = self.local_downloaded();
+        let ready = self.desired_ready && self.manual_approved && downloaded;
+        let guard = room.score_round_guard;
+        let (code, player_id, token) = (self.code.clone(), self.player_id.clone(), self.token.clone());
         self.need_ready = false;
-        let guard = self.room.as_ref().filter(|r| r.score_round_guard).map(|r| r.round);
-        Task::new(async move {
+        self.ready_inflight = true;
+        self.last_ready_ms = Self::local_now_ms();
+        self.task = Some(Task::new(async move {
             let mut payload = serde_json::json!({
                 "playerId": player_id,
                 "token": token,
                 "ready": ready,
-                "downloaded": ready,
+                "downloaded": downloaded,
             });
-            if let Some(round) = guard {
+            if guard {
                 payload["round"] = serde_json::json!(round);
             }
-            let _ = CLIENT
+            let error = match CLIENT
                 .post(format!("{SERVER}/api/rooms/{code}/ready"))
+                .timeout(std::time::Duration::from_secs(6))
                 .json(&payload)
                 .send()
-                .await;
-        });
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => None,
+                Ok(resp) => Some(format!("准备状态未确认 ({})，正在重新同步", resp.status())),
+                Err(_) => Some("准备状态发送失败，正在重新同步".to_owned()),
+            };
+            Ok(NetMsg::ReadyApplied { round, key, ready, downloaded, error })
+        }));
     }
 
     /// 自动下载当前选中的谱面
@@ -798,7 +846,7 @@ impl CompetitionPage {
             }
             drop(data);
             save_data()?;
-            // 只有页面确认仍为当前谱面后，才向服务端发出 ready。
+            // 下载完成仅同步 downloaded；玩家仍须手动点击准备。
             Ok(NetMsg::Downloaded(key, local_path))
         }));
         self.set_msg("正在下载谱面…");
@@ -885,7 +933,10 @@ impl CompetitionPage {
         self.poll_failed = false;
         self.roster_page = 0;
         self.roster_pages = 1;
+        self.desired_ready = false;
+        self.manual_approved = false;
         self.need_ready = false;
+        self.ready_inflight = false;
         self.last_ready_ms = 0.;
         self.last_start_try_ms = 0.;
         self.poll_timer = 0.;
@@ -931,7 +982,16 @@ impl CompetitionPage {
 
         let new_key = room.chart.as_ref().map(|it| it.key()).unwrap_or_default();
 
-        // 1. 裁判换谱：本地旧谱作废，回到「待下载」
+        // 1. 换谱或新一轮等待时必须重新手动准备。
+        let old_key = self.chart_key();
+        let reset = room.status == "waiting" && room.round != self.last_round;
+        if old_key != new_key || reset {
+            self.desired_ready = false;
+            self.manual_approved = false;
+            self.need_ready = false;
+        }
+
+        // 裁判换谱：本地旧谱作废，回到「待下载」
         {
             if new_key.is_empty() {
                 self.failed_key.clear();
@@ -962,13 +1022,23 @@ impl CompetitionPage {
             self.last_round = room.round;
         }
 
-        // 3. 服务器把我标记为未就绪，但本地谱面确实还在（掉线重连等）→ 补发一次就绪
-        let me = room.players.iter().find(|it| it.id == self.player_id).cloned();
-        if let Some(me) = me {
-            let now = Self::local_now_ms();
-            if !me.ready && self.ready_path.is_some() && self.downloading_key.is_empty() && now - self.last_ready_ms > 2000. {
-                self.need_ready = true;
-                self.last_ready_ms = now;
+        // 只有等待阶段允许准备、取消；服务器状态用于确认请求结果。
+        // 正式倒计时后以服务端锁定的准备状态为准，避免取消与裁判开赛竞态。
+        let me = room.players.iter().find(|it| it.id == self.player_id);
+        if room.status == "waiting" {
+            if let Some(me) = me {
+                let downloaded = self.ready_path.is_some() && self.ready_key == new_key && !new_key.is_empty();
+                let desired = self.desired_ready && self.manual_approved && downloaded;
+                let now = Self::local_now_ms();
+                if !self.ready_inflight && (me.ready != desired || me.downloaded != downloaded)
+                    && now - self.last_ready_ms > 1500. {
+                    self.need_ready = true;
+                }
+            }
+        } else {
+            self.need_ready = false;
+            if matches!(room.status.as_str(), "countdown" | "playing") {
+                self.desired_ready = self.manual_approved && me.is_some_and(|p| p.ready);
             }
         }
 
@@ -1008,9 +1078,30 @@ impl CompetitionPage {
                 if !key.is_empty() && key == self.chart_key() {
                     self.ready_key = key;
                     self.ready_path = Some(path);
-                    self.need_ready = true;
-                    self.set_msg("谱面已下载，正在确认就绪");
+                    self.desired_ready = false;
+                    self.manual_approved = false;
+                    self.need_ready = self.room.as_ref().is_some_and(|r| r.status == "waiting");
+                    self.set_msg("谱面已下载，请手动点击准备");
                 }
+            }
+            Ok(NetMsg::ReadyApplied { round, key, ready, downloaded, error }) => {
+                self.ready_inflight = false;
+                let same = self.room.as_ref().is_some_and(|r| r.round == round && r.status == "waiting")
+                    && self.chart_key() == key;
+                if same {
+                    if let Some(error) = error {
+                        self.set_msg(error);
+                    } else {
+                        let player_id = &self.player_id;
+                        if let Some(player) = self.room.as_mut().and_then(|r| r.players.iter_mut().find(|p| p.id == *player_id)) {
+                            player.ready = ready;
+                            player.downloaded = downloaded;
+                        }
+                        self.set_msg(if ready { "已准备，等待裁判" } else if downloaded { "未准备，可点击准备" } else { "等待下载谱面" });
+                    }
+                }
+                // 立即获取真实服务器快照，下一步必须以确认后的状态为准。
+                self.poll_timer = 10.;
             }
             Ok(NetMsg::Failed(msg)) => self.handle_error(msg, download),
             Err(err) => self.handle_error(format!("{err:#}"), download),
@@ -1116,14 +1207,13 @@ impl Page for CompetitionPage {
             self.start_download(key);
         }
 
-        // 被裁判重置后重新确认就绪
-        if self.need_ready {
-            let ready = self.ready_path.is_some();
-            self.push_ready(ready);
+        // 自动同步下载状态，但只有手动点击后才会发送 ready=true。
+        if self.need_ready && self.task.is_none() {
+            self.push_ready();
         }
 
         // 等待/倒计时阶段加快轮询，减少收到倒计时的延迟。其余阶段降低请求频率。
-        // 游玩时本页不 update，暂不提供服务端心跳。
+        // 游玩时本页不 update；独立后台任务负责心跳。
         let interval = if self.poll_failed { 1.0 } else if self.room.as_ref().is_some_and(|r| matches!(r.status.as_str(), "waiting" | "countdown")) { 0.25 } else { 0.65 };
         if self.task.is_none() {
             self.poll_timer += dt;
@@ -1149,7 +1239,9 @@ impl Page for CompetitionPage {
                 "countdown" => self.remaining_ms() <= 0.,
                 _ => false,
             };
-            if should_start && sequence.is_some() && self.started_round != sequence && self.ready_path.is_some() {
+            if should_start && sequence.is_some() && self.started_round != sequence
+                && self.local_downloaded() && self.manual_approved && self.desired_ready
+                && self.my_player().is_some_and(|p| p.ready && p.downloaded) {
                 let now = Self::local_now_ms();
                 if now - self.last_start_try_ms > 1000. {
                     self.last_start_try_ms = now;
@@ -1223,6 +1315,10 @@ impl Page for CompetitionPage {
             self.start_join();
             return Ok(true);
         }
+        if self.hit_ready && hit_rect(self.btn_ready, p) {
+            self.toggle_ready();
+            return Ok(true);
+        }
         if self.hit_download && hit_rect(self.btn_download, p) {
             let key = self.chart_key();
             if !key.is_empty() && self.downloading_key.is_empty() && self.dl_task.is_none() {
@@ -1253,6 +1349,7 @@ impl Page for CompetitionPage {
         self.hit_code = false;
         self.hit_nick = false;
         self.hit_download = false;
+        self.hit_ready = false;
         if self.stage == Stage::Join {
             self.render_join(ui, body, scale);
         } else {
@@ -1488,9 +1585,16 @@ impl CompetitionPage {
             self.hit_download = true;
             rounded(ui, download_rect, if failed { AMBER } else { ACCENT });
             text_center(ui, if failed { "下载失败 · 重试" } else { "下载比赛谱面" }, download_rect, 0.43 * scale, BG);
+        } else if ready && status == "waiting" {
+            self.btn_ready = download_rect;
+            let busy = self.ready_inflight || self.need_ready;
+            self.hit_ready = !busy;
+            rounded(ui, download_rect, if busy { BORDER } else if self.desired_ready { INNER } else { ACCENT });
+            text_center(ui, if busy { "正在同步准备状态…" } else if self.desired_ready { "取消准备" } else { "准备" },
+                download_rect, 0.54 * scale, if busy { MUTED } else if self.desired_ready { AMBER } else { BG });
         } else {
             rounded(ui, download_rect, INNER);
-            text_center(ui, if ready { "本地谱面已就绪" } else { "等待比赛谱面" }, download_rect, 0.43 * scale, if ready { GREEN } else { MUTED });
+            text_center(ui, if ready { "准备状态已锁定" } else { "等待比赛谱面" }, download_rect, 0.43 * scale, if ready { GREEN } else { MUTED });
         }
 
         let self_status = match self.my_player() {
@@ -1500,8 +1604,10 @@ impl CompetitionPage {
                 (format!("{score} 分  ·  {acc}"), GREEN)
             }
             _ if self.submitted_round.is_some() && self.submitted_round == self.history.current_sequence() => ("成绩待服务器确认".to_owned(), AMBER),
-            Some(p) if p.ready && ready => ("已确认就绪，请等待裁判".to_owned(), GREEN),
-            _ if ready => ("等待服务器确认就绪".to_owned(), AMBER),
+            Some(p) if p.ready && ready && self.desired_ready => ("已准备，请等待裁判".to_owned(), GREEN),
+            _ if ready && status != "waiting" => ("未准备，本轮不自动开局".to_owned(), AMBER),
+            _ if ready && self.desired_ready => ("等待服务器确认准备".to_owned(), AMBER),
+            _ if ready => ("谱面已下载 · 尚未准备".to_owned(), AMBER),
             _ if failed => ("请重试下载或联系裁判".to_owned(), RED),
             _ => ("等待准备完成".to_owned(), MUTED),
         };

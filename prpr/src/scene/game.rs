@@ -411,13 +411,14 @@ impl GameScene {
                 1. - (t / (AFTER_TIME + 0.3)).min(1.).powi(2)
             }
         } as f32;
+        let competition_locked = self.mode == GameMode::Normal && is_comp_mode();
         let res = &mut self.res;
         let eps = 2e-2 / res.aspect_ratio;
         let top = -1. / res.aspect_ratio;
         let pause_w = 0.015;
         let pause_h = pause_w * 3.2;
         let pause_center = Point::new(pause_w * 4.0 - 1., top + eps * 3.5 - (1. - p) * 0.4 + pause_h / 2.);
-        if res.config.interactive
+        if !competition_locked && res.config.interactive
             && !tm.paused()
             && self.pause_rewind.is_none()
             && Judge::get_touches().iter().any(|touch| {
@@ -443,7 +444,7 @@ impl GameScene {
         }
         ui.alpha(res.alpha, |ui| {
             ui.text("MAGIC BUGFIX TEXT").color(Color::new(0., 0., 0., 0.)).draw();
-            if tm.now() as f32 - self.pause_first_time <= PAUSE_CLICK_INTERVAL {
+            if !competition_locked && tm.now() as f32 - self.pause_first_time <= PAUSE_CLICK_INTERVAL {
                 ui.fill_circle(pause_center.x, pause_center.y, 0.05, Color::new(1., 1., 1., 0.5));
             }
 
@@ -479,19 +480,21 @@ impl GameScene {
                     }
                 });
 
-            self.chart.with_element(
-                ui,
-                res,
-                UIElement::Pause,
-                legacy_aui.then(|| (pause_center.x, pause_center.y)),
-                (pause_center.x - pause_w * 1.5, pause_center.y - pause_h / 2.),
-                |ui, c| {
-                    let mut r = Rect::new(pause_center.x - pause_w * 1.5, pause_center.y - pause_h / 2., pause_w, pause_h);
-                    ui.fill_rect(r, c);
-                    r.x += pause_w * 2.;
-                    ui.fill_rect(r, c);
-                },
-            );
+            if !competition_locked {
+                self.chart.with_element(
+                    ui,
+                    res,
+                    UIElement::Pause,
+                    legacy_aui.then(|| (pause_center.x, pause_center.y)),
+                    (pause_center.x - pause_w * 1.5, pause_center.y - pause_h / 2.),
+                    |ui, c| {
+                        let mut r = Rect::new(pause_center.x - pause_w * 1.5, pause_center.y - pause_h / 2., pause_w, pause_h);
+                        ui.fill_rect(r, c);
+                        r.x += pause_w * 2.;
+                        ui.fill_rect(r, c);
+                    },
+                );
+            }
             if self.judge.combo() >= 3 {
                 if legacy_aui {
                     let combo_top = top + eps * 2. - (1. - p) * 0.4;
@@ -579,6 +582,10 @@ impl GameScene {
     }
 
     fn overlay_ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
+        // 比赛中不显示可用于恢复/重试的暂停面板。
+        if self.mode == GameMode::Normal && is_comp_mode() {
+            return Ok(());
+        }
         let c = semi_white(self.res.alpha);
         let res = &mut self.res;
         if tm.paused() {
@@ -874,6 +881,11 @@ impl Scene for GameScene {
     }
 
     fn pause(&mut self, tm: &mut TimeManager) -> Result<()> {
+        // 系统切后台/焦点中断：正常释放音频，不允许回来后利用暂停倒退继续比赛。
+        if self.mode == GameMode::Normal && is_comp_mode() {
+            self.should_exit = true;
+            clear_last_play_result();
+        }
         if !tm.paused() {
             self.pause_rewind = None;
             self.music.pause()?;
@@ -1088,6 +1100,9 @@ impl Scene for GameScene {
             }
             tm.pause();
             self.dead = true;
+            if self.mode == GameMode::Normal && is_comp_mode() {
+                self.should_exit = true;
+            }
             #[cfg(target_env = "ohos")]
             miniquad::native::set_interceptor_state(false);
             show_message(tl!("game-over")).error();
@@ -1095,7 +1110,8 @@ impl Scene for GameScene {
         self.res.judge_line_color.a *= self.res.alpha;
         self.chart.update(&mut self.res);
         let res = &mut self.res;
-        if res.config.interactive && is_key_pressed(KeyCode::Space) {
+        let competition_locked = self.mode == GameMode::Normal && is_comp_mode();
+        if !competition_locked && res.config.interactive && is_key_pressed(KeyCode::Space) {
             if tm.paused() {
                 if matches!(self.state, State::Playing) {
                     self.music.play()?;
@@ -1109,13 +1125,13 @@ impl Scene for GameScene {
             }
         }
         if Self::interactive(res, &self.state) {
-            if is_key_pressed(KeyCode::Left) && res.config.use_keyboard {
+            if !competition_locked && is_key_pressed(KeyCode::Left) && res.config.use_keyboard {
                 res.time -= 1.;
                 let dst = (self.music.position() - 1.).max(0.);
                 self.music.seek_to(dst)?;
                 tm.seek_to(dst);
             }
-            if is_key_pressed(KeyCode::Right) && res.config.use_keyboard {
+            if !competition_locked && is_key_pressed(KeyCode::Right) && res.config.use_keyboard {
                 res.time += 5.;
                 let dst = (self.music.position() + 5.).min(res.track_length);
                 self.music.seek_to(dst)?;
