@@ -13,14 +13,21 @@ use inputbox::InputBox;
 use macroquad::prelude::*;
 use once_cell::sync::Lazy;
 use prpr::{
-    ext::{semi_black, semi_white},
+    ext::RectExt,
     judge::PlayResult,
     scene::{request_input, take_input},
     task::Task,
     ui::Ui,
 };
 use serde::Deserialize;
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    io::{Seek, Write},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 /// 比赛联机服务器地址
 pub const SERVER: &str = "http://114.55.13.23:3000";
@@ -176,6 +183,13 @@ struct JoinResp {
     room: Option<RoomView>,
 }
 
+#[derive(Default)]
+struct DownloadProgress {
+    received: AtomicU64,
+    total: AtomicU64,
+    importing: AtomicBool,
+}
+
 enum NetMsg {
     Joined(JoinResp),
     State(RoomView),
@@ -217,7 +231,13 @@ pub struct CompetitionPage {
     downloading_key: String,
     /// 自动下载失败过的谱面 key（避免无限重试）
     failed_key: String,
-    progress: Option<f32>,
+    progress: Option<Arc<DownloadProgress>>,
+    last_state_rt: Option<f32>,
+    poll_failed: bool,
+    roster_page: usize,
+    roster_pages: usize,
+    btn_prev: Rect,
+    btn_next: Rect,
 
     /// 已发起开局的轮次
     started_round: i64,
@@ -233,12 +253,10 @@ pub struct CompetitionPage {
     msg: String,
     msg_time: f32,
 
-    btn_back: Rect,
     btn_join: Rect,
     btn_code: Rect,
     btn_nick: Rect,
     btn_download: Rect,
-    hit_back: bool,
     hit_join: bool,
     hit_code: bool,
     hit_nick: bool,
@@ -265,6 +283,12 @@ impl CompetitionPage {
             downloading_key: String::new(),
             failed_key: String::new(),
             progress: None,
+            last_state_rt: None,
+            poll_failed: false,
+            roster_page: 0,
+            roster_pages: 1,
+            btn_prev: Rect::default(),
+            btn_next: Rect::default(),
             started_round: -1,
             submitted_round: -1,
             need_ready: false,
@@ -272,12 +296,10 @@ impl CompetitionPage {
             last_start_try_ms: 0.,
             msg: String::new(),
             msg_time: f32::NAN,
-            btn_back: Rect::new(0., 0., 0., 0.),
             btn_join: Rect::new(0., 0., 0., 0.),
             btn_code: Rect::new(0., 0., 0., 0.),
             btn_nick: Rect::new(0., 0., 0., 0.),
             btn_download: Rect::new(0., 0., 0., 0.),
-            hit_back: false,
             hit_join: false,
             hit_code: false,
             hit_nick: false,
@@ -336,6 +358,9 @@ impl CompetitionPage {
     }
 
     fn start_join(&mut self) {
+        if self.task.is_some() {
+            return;
+        }
         let code = self.code.trim().to_uppercase();
         let nick = self.nick.trim().to_owned();
         if code.len() != 6 {
@@ -377,7 +402,12 @@ impl CompetitionPage {
         }
         let url = format!("{}/api/rooms/{}/state", SERVER, self.code);
         self.task = Some(Task::new(async move {
-            let resp = CLIENT.get(&url).send().await.map_err(|e| anyhow!("网络错误: {e}"))?;
+            let resp = CLIENT
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| anyhow!("网络错误: {e}"))?
+                .error_for_status()?;
             let room: RoomView = resp.json().await.map_err(|e| anyhow!("解析失败: {e}"))?;
             Ok(NetMsg::State(room))
         }));
@@ -406,53 +436,44 @@ impl CompetitionPage {
 
     /// 自动下载当前选中的谱面
     fn start_download(&mut self, key: String) {
+        if self.dl_task.is_some() {
+            return;
+        }
         let Some(room) = &self.room else { return };
         let Some(chart) = &room.chart else { return };
         let Some(url) = chart.download_url.clone() else {
-            self.set_msg("谱面没有下载地址");
+            self.failed_key = key;
+            self.set_msg("谱面没有下载地址，请联系裁判");
             return;
         };
-        let player_id = self.player_id.clone();
-        let token = self.token.clone();
-        let code = self.code.clone();
+        let progress = Arc::new(DownloadProgress::default());
         self.downloading_key = key.clone();
-        self.progress = Some(0.);
+        self.progress = Some(Arc::clone(&progress));
         self.dl_task = Some(Task::new(async move {
-            let bytes = CLIENT
+            let mut response = CLIENT
                 .get(&url)
                 .send()
                 .await
                 .map_err(|e| anyhow!("下载失败: {e}"))?
-                .bytes()
-                .await
-                .map_err(|e| anyhow!("下载失败: {e}"))?;
-            let dir = crate::dir::cache()?;
-            let path = format!("{dir}/competition-chart.zip");
-            std::fs::write(&path, &bytes)?;
-            let file = std::fs::File::open(&path)?;
+                .error_for_status()?;
+            progress.total.store(response.content_length().unwrap_or(0), Ordering::Relaxed);
+            // 每个下载使用独立的临时文件，换谱时旧任务不会覆盖新任务的文件。
+            let mut file = tempfile::tempfile_in(crate::dir::cache()?)?;
+            while let Some(chunk) = response.chunk().await? {
+                file.write_all(&chunk)?;
+                progress.received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+            file.rewind()?;
+            progress.importing.store(true, Ordering::Relaxed);
             let (local, _warnings) = import_chart(file).await?;
             let local_path = local.local_path.clone();
-
-            // 避免重复导入同一张谱面
             let mut data = get_data_mut();
             if !data.charts.iter().any(|it| it.local_path == local_path) {
                 data.charts.push(local);
             }
             drop(data);
             save_data()?;
-
-            // 标记就绪
-            let _ = CLIENT
-                .post(format!("{SERVER}/api/rooms/{code}/ready"))
-                .json(&serde_json::json!({
-                    "playerId": player_id,
-                    "token": token,
-                    "ready": true,
-                    "downloaded": true
-                }))
-                .send()
-                .await;
-
+            // 只有页面确认仍为当前谱面后，才向服务端发出 ready。
             Ok(NetMsg::Downloaded(key, local_path))
         }));
         self.set_msg("正在下载谱面…");
@@ -519,15 +540,28 @@ impl CompetitionPage {
         self.started_round = -1;
         self.submitted_round = -1;
         self.offset = None;
+        self.last_state_rt = None;
+        self.poll_failed = false;
+        self.roster_page = 0;
+        self.roster_pages = 1;
+        self.need_ready = false;
+        self.last_ready_ms = 0.;
+        self.last_start_try_ms = 0.;
+        self.poll_timer = 0.;
     }
 
     fn handle_state(&mut self, mut room: RoomView) {
         self.sync_offset(room.server_time);
+        self.last_state_rt = Some(self.last_rt);
+        self.poll_failed = false;
 
         let new_key = room.chart.as_ref().map(|it| it.key()).unwrap_or_default();
 
         // 1. 裁判换谱：本地旧谱作废，回到「待下载」
-        if !new_key.is_empty() {
+        {
+            if new_key.is_empty() {
+                self.failed_key.clear();
+            }
             if self.ready_path.is_some() && self.ready_key != new_key {
                 self.ready_path = None;
                 self.ready_key.clear();
@@ -578,7 +612,7 @@ impl CompetitionPage {
     }
 
     /// 统一处理网络任务结果
-    fn handle_net(&mut self, result: Result<NetMsg>) {
+    fn handle_net(&mut self, result: Result<NetMsg>, download: bool) {
         match result {
             Ok(NetMsg::Joined(resp)) => {
                 if resp.player_id.is_empty() {
@@ -601,36 +635,31 @@ impl CompetitionPage {
                 }
             }
             Ok(NetMsg::State(room)) => {
-                if !room.code.is_empty() {
-                    self.handle_state(room);
-                }
+                self.handle_state(room);
             }
             Ok(NetMsg::Downloaded(key, path)) => {
                 self.progress = None;
                 self.downloading_key.clear();
-                self.ready_key = key;
-                self.ready_path = Some(path);
-                self.set_msg("谱面已就绪");
-            }
-            Ok(NetMsg::Failed(msg)) => {
-                self.progress = None;
-                if !self.downloading_key.is_empty() {
-                    self.failed_key = self.downloading_key.clone();
-                    self.downloading_key.clear();
-                } else {
-                    self.failed_key = self.chart_key();
+                if !key.is_empty() && key == self.chart_key() {
+                    self.ready_key = key;
+                    self.ready_path = Some(path);
+                    self.need_ready = true;
+                    self.set_msg("谱面已下载，正在确认就绪");
                 }
-                self.set_msg(msg);
             }
-            Err(err) => {
-                self.progress = None;
-                if !self.downloading_key.is_empty() {
-                    self.failed_key = self.downloading_key.clone();
-                    self.downloading_key.clear();
-                }
-                self.set_msg(format!("{err:#}"));
-            }
+            Ok(NetMsg::Failed(msg)) => self.handle_error(msg, download),
+            Err(err) => self.handle_error(format!("{err:#}"), download),
         }
+    }
+
+    fn handle_error(&mut self, msg: String, download: bool) {
+        if download {
+            self.progress = None;
+            self.failed_key = std::mem::take(&mut self.downloading_key);
+        } else if self.stage == Stage::Lobby {
+            self.poll_failed = true;
+        }
+        self.set_msg(msg);
     }
 
     fn try_start_play(&mut self, s: &mut SharedState) -> bool {
@@ -683,12 +712,12 @@ impl Page for CompetitionPage {
         let net = self.task.as_mut().and_then(|t| t.take());
         if let Some(result) = net {
             self.task = None;
-            self.handle_net(result);
+            self.handle_net(result, false);
         }
         let dl = self.dl_task.as_mut().and_then(|t| t.take());
         if let Some(result) = dl {
             self.dl_task = None;
-            self.handle_net(result);
+            self.handle_net(result, true);
         }
 
         if self.stage != Stage::Lobby {
@@ -771,6 +800,16 @@ impl Page for CompetitionPage {
             return Ok(false);
         }
         let p = touch.position;
+        if self.stage == Stage::Lobby && self.roster_pages > 1 {
+            if self.roster_page > 0 && hit_rect(self.btn_prev, p) {
+                self.roster_page -= 1;
+                return Ok(true);
+            }
+            if self.roster_page + 1 < self.roster_pages && hit_rect(self.btn_next, p) {
+                self.roster_page += 1;
+                return Ok(true);
+            }
+        }
         if self.hit_code && hit_rect(self.btn_code, p) {
             request_input("comp_code", InputBox::new().default_text(&self.code));
             return Ok(true);
@@ -785,7 +824,7 @@ impl Page for CompetitionPage {
         }
         if self.hit_download && hit_rect(self.btn_download, p) {
             let key = self.chart_key();
-            if !key.is_empty() && self.downloading_key.is_empty() {
+            if !key.is_empty() && self.downloading_key.is_empty() && self.dl_task.is_none() {
                 self.failed_key.clear();
                 self.start_download(key);
             }
@@ -794,7 +833,7 @@ impl Page for CompetitionPage {
         Ok(false)
     }
 
-    fn render(&mut self, ui: &mut Ui, s: &mut SharedState) -> Result<()> {
+    fn render(&mut self, ui: &mut Ui, _s: &mut SharedState) -> Result<()> {
         if let Some((id, text)) = take_input() {
             match id.as_str() {
                 "comp_code" => self.code = text.trim().to_uppercase(),
@@ -804,205 +843,351 @@ impl Page for CompetitionPage {
         }
 
         let top = ui.top;
-        let h = top * 2.0;
-        let y0 = -top;
-
-        ui.fill_rect(ui.screen_rect(), Color::new(0.05, 0.07, 0.1, 1.));
-
-        ui.text("Phira 比赛")
-            .pos(0., y0 + h * 0.08)
-            .anchor(0.5, 0.5)
-            .size(0.85)
-            .color(WHITE)
-            .draw();
-
+        let body = Rect::new(-0.94, -top + 0.155, 1.88, (2. * top - 0.235).max(0.30));
+        let scale = (body.h / 0.78).clamp(0.60, 1.15);
+        ui.fill_rect(ui.screen_rect(), BG);
+        // 保留 MainScene 原有标题、返回键和安全边距。
+        ui.fill_rect(Rect::new(-0.94, body.y - 0.022, 1.88, 0.003), BORDER);
+        self.hit_join = false;
+        self.hit_code = false;
+        self.hit_nick = false;
+        self.hit_download = false;
         if self.stage == Stage::Join {
-            ui.text("输入房间码加入比赛")
-                .pos(0., y0 + h * 0.15)
-                .anchor(0.5, 0.5)
-                .size(0.42)
-                .color(semi_white(0.6))
-                .draw();
-
-            let r = Rect::new(-0.7, y0 + h * 0.26, 1.4, 0.2);
-            self.btn_code = r;
-            ui.fill_rect(r, semi_white(0.08));
-            ui.text(if self.code.is_empty() { "点击输入房间码".to_owned() } else { self.code.clone() })
-                .pos(0., r.y + r.h / 2.)
-                .anchor(0.5, 0.5)
-                .size(if self.code.is_empty() { 0.42 } else { 0.85 })
-                .color(if self.code.is_empty() { semi_white(0.35) } else { WHITE })
-                .draw();
-            self.hit_code = true;
-
-            let r = Rect::new(-0.7, y0 + h * 0.46, 1.4, 0.16);
-            self.btn_nick = r;
-            ui.fill_rect(r, semi_white(0.08));
-            ui.text(if self.nick.is_empty() { "点击输入昵称".to_owned() } else { self.nick.clone() })
-                .pos(0., r.y + r.h / 2.)
-                .anchor(0.5, 0.5)
-                .size(0.45)
-                .color(if self.nick.is_empty() { semi_white(0.35) } else { WHITE })
-                .draw();
-            self.hit_nick = true;
-
-            let r = Rect::new(-0.55, y0 + h * 0.64, 1.1, 0.17);
-            self.btn_join = r;
-            ui.fill_rect(r, Color::new(0.12, 0.43, 0.92, 1.));
-            ui.text("加入房间")
-                .pos(0., r.y + r.h / 2.)
-                .anchor(0.5, 0.5)
-                .size(0.5)
-                .color(WHITE)
-                .draw();
-            self.hit_join = true;
+            self.render_join(ui, body, scale);
         } else {
-            self.hit_join = false;
-            self.hit_code = false;
-            self.hit_nick = false;
-
-            ui.text(format!("房间 {}", self.code))
-                .pos(0., y0 + h * 0.15)
-                .anchor(0.5, 0.5)
-                .size(0.62)
-                .color(Color::new(0.35, 0.65, 1., 1.))
-                .draw();
-
-            let (status_text, chart_text) = match &self.room {
-                Some(room) => {
-                    let st = match room.status.as_str() {
-                        "waiting" => "等待裁判开始",
-                        "countdown" => "即将开始",
-                        "playing" => "比赛中",
-                        "finished" => "本轮已结束",
-                        other => other,
-                    };
-                    let chart = room
-                        .chart
-                        .as_ref()
-                        .map(|c| format!("{} {}", c.name, c.level.clone().unwrap_or_default()))
-                        .unwrap_or_else(|| "裁判尚未选谱".to_owned());
-                    (st.to_owned(), chart)
-                }
-                None => ("连接中".to_owned(), "-".to_owned()),
-            };
-
-            ui.text(status_text)
-                .pos(0., y0 + h * 0.21)
-                .anchor(0.5, 0.5)
-                .size(0.42)
-                .color(semi_white(0.65))
-                .draw();
-            ui.text(chart_text)
-                .pos(0., y0 + h * 0.26)
-                .anchor(0.5, 0.5)
-                .size(0.4)
-                .color(semi_white(0.9))
-                .draw();
-
-            // 下载状态
-            let mut y = y0 + h * 0.33;
-            if self.progress.is_some() || !self.downloading_key.is_empty() {
-                ui.text("正在下载谱面…")
-                    .pos(0., y)
-                    .anchor(0.5, 0.5)
-                    .size(0.4)
-                    .color(Color::new(0.35, 0.65, 1., 1.))
-                    .draw();
-                y += h * 0.05;
-            } else if self.ready_path.is_some() {
-                ui.text("谱面已就绪")
-                    .pos(0., y)
-                    .anchor(0.5, 0.5)
-                    .size(0.4)
-                    .color(Color::new(0.25, 0.73, 0.31, 1.))
-                    .draw();
-                y += h * 0.05;
-            } else if self.failed_key == self.chart_key() && !self.failed_key.is_empty() {
-                ui.text("下载失败")
-                    .pos(0., y)
-                    .anchor(0.5, 0.5)
-                    .size(0.4)
-                    .color(Color::new(0.9, 0.4, 0.35, 1.))
-                    .draw();
-                y += h * 0.05;
-            }
-
-            // 手动下载按钮：没有本地谱面时可点（自动下载失败 / 已取消时兜底）
-            if self.ready_path.is_none() && self.downloading_key.is_empty() && !self.chart_key().is_empty() {
-                let r = Rect::new(-0.42, y, 0.84, 0.14);
-                self.btn_download = r;
-                ui.fill_rect(r, Color::new(0.12, 0.43, 0.92, 1.));
-                ui.text(if self.failed_key == self.chart_key() { "重新下载" } else { "下载谱面" })
-                    .pos(0., r.y + r.h / 2.)
-                    .anchor(0.5, 0.5)
-                    .size(0.42)
-                    .color(WHITE)
-                    .draw();
-                self.hit_download = true;
-                y += 0.2;
-            } else {
-                self.hit_download = false;
-            }
-
-            // 倒计时
-            if let Some(room) = &self.room {
-                if room.status == "countdown" {
-                    let left = self.remaining_ms();
-                    if left.is_finite() && left > 0. {
-                        ui.text(format!("{}", (left / 1000.).ceil() as i64))
-                            .pos(0., y0 + h * 0.44)
-                            .anchor(0.5, 0.5)
-                            .size(1.2)
-                            .color(Color::new(0.35, 0.65, 1., 1.))
-                            .draw();
-                    }
-                }
-            }
-
-            // 玩家列表
-            if let Some(room) = &self.room {
-                let mut py = y0 + h * 0.62;
-                for p in room.players.iter().take(8) {
-                    let mark = if p.submitted {
-                        p.acc.map(|a| format!("{a:.2}%")).unwrap_or_else(|| "已提交".to_owned())
-                    } else if p.ready {
-                        "就绪".to_owned()
-                    } else {
-                        "未就绪".to_owned()
-                    };
-                    let is_me = p.id == self.player_id;
-                    ui.text(format!("{}  {}", p.name, mark))
-                        .pos(-0.6, py)
-                        .anchor(0., 0.5)
-                        .size(0.36)
-                        .color(if is_me {
-                            Color::new(0.4, 0.7, 1., 1.)
-                        } else if p.ready {
-                            semi_white(0.9)
-                        } else {
-                            semi_white(0.5)
-                        })
-                        .draw();
-                    py += 0.11;
-                }
-            }
+            self.render_lobby(ui, body, scale);
         }
-
         if !self.msg.is_empty() {
-            ui.text(self.msg.clone())
-                .pos(0., top - 0.3)
-                .anchor(0.5, 0.5)
-                .size(0.38)
-                .color(semi_white(0.8))
-                .draw();
+            text_left(ui, &self.msg, -0.91, top - 0.043, 0.36 * scale, MUTED, 1.79);
         }
-
-        let _ = (self.hit_back, self.btn_back);
         Ok(())
     }
 
     fn next_page(&mut self) -> NextPage {
         NextPage::None
+    }
+}
+
+const BG: Color = Color { r: 0.035, g: 0.055, b: 0.085, a: 1. };
+const PANEL: Color = Color { r: 0.075, g: 0.108, b: 0.155, a: 1. };
+const INNER: Color = Color { r: 0.047, g: 0.071, b: 0.107, a: 1. };
+const BORDER: Color = Color { r: 0.14, g: 0.20, b: 0.27, a: 1. };
+const MUTED: Color = Color { r: 0.60, g: 0.69, b: 0.78, a: 1. };
+const ACCENT: Color = Color { r: 0.27, g: 0.79, b: 0.92, a: 1. };
+const GREEN: Color = Color { r: 0.39, g: 0.87, b: 0.68, a: 1. };
+const AMBER: Color = Color { r: 1., g: 0.74, b: 0.37, a: 1. };
+const RED: Color = Color { r: 1., g: 0.44, b: 0.47, a: 1. };
+
+fn rounded(ui: &mut Ui, r: Rect, color: Color) {
+    let radius = (r.h * 0.25).min(0.022).min(r.w * 0.25);
+    ui.fill_path(&r.rounded(radius), color);
+}
+
+fn text_left(ui: &mut Ui, text: &str, x: f32, y: f32, size: f32, color: Color, width: f32) {
+    ui.text(text)
+        .pos(x, y)
+        .anchor(0., 0.5)
+        .no_baseline()
+        .size(size)
+        .max_width(width.max(0.01))
+        .color(color)
+        .draw();
+}
+
+fn text_center(ui: &mut Ui, text: &str, r: Rect, size: f32, color: Color) {
+    ui.text(text)
+        .pos(r.x + r.w * 0.5, r.y + r.h * 0.5)
+        .anchor(0.5, 0.5)
+        .no_baseline()
+        .size(size)
+        .max_width((r.w - 0.018).max(0.01))
+        .color(color)
+        .draw();
+}
+
+fn block(r: Rect, from: f32, to: f32, pad: f32) -> Rect {
+    Rect::new(r.x + pad, r.y + r.h * from, r.w - 2. * pad, r.h * (to - from))
+}
+
+fn player_status(p: &PlayerView) -> (&'static str, Color) {
+    if p.submitted {
+        ("已提交", GREEN)
+    } else if !p.online {
+        ("离线", MUTED)
+    } else if p.ready {
+        ("已就绪", GREEN)
+    } else if p.downloaded {
+        ("待确认", AMBER)
+    } else {
+        ("待下载", AMBER)
+    }
+}
+
+fn roster_order(a: &PlayerView, b: &PlayerView) -> std::cmp::Ordering {
+    // 只比较已提交的真实分数；其余选手保持原始顺序。
+    b.submitted.cmp(&a.submitted).then_with(|| {
+        if a.submitted && b.submitted {
+            match (a.score.filter(|v| v.is_finite()), b.score.filter(|v| v.is_finite())) {
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                _ => std::cmp::Ordering::Equal,
+            }
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    })
+}
+
+impl CompetitionPage {
+    fn render_join(&mut self, ui: &mut Ui, body: Rect, scale: f32) {
+        let left = Rect::new(body.x, body.y, 0.75, body.h);
+        let right = Rect::new(left.x + left.w + 0.025, body.y, body.w - left.w - 0.025, body.h);
+        rounded(ui, left, PANEL);
+        rounded(ui, right, PANEL);
+        let lx = left.x + 0.045;
+        let lw = left.w - 0.09;
+
+        text_left(ui, "现场比赛", lx, left.y + left.h * 0.10, 0.83 * scale, WHITE, lw);
+        text_left(ui, "裁判统一控制比赛流程", lx, left.y + left.h * 0.19, 0.44 * scale, MUTED, lw);
+        let steps = [
+            ("01", "加入房间", "向裁判获取六位房间码"),
+            ("02", "等待就绪", "自动下载指定比赛谱面"),
+            ("03", "同步开局", "倒计时结束自动进入游玩"),
+            ("04", "成绩提交", "结算后返回房间等待下一轮"),
+        ];
+        for (i, (number, title, detail)) in steps.iter().enumerate() {
+            let yy = left.y + left.h * (0.30 + i as f32 * 0.165);
+            let badge = Rect::new(lx, yy, 0.085, left.h * 0.105);
+            rounded(ui, badge, INNER);
+            text_center(ui, number, badge, 0.48 * scale, ACCENT);
+            text_left(ui, title, lx + 0.105, yy + left.h * 0.032, 0.51 * scale, WHITE, lw - 0.105);
+            text_left(ui, detail, lx + 0.105, yy + left.h * 0.096, 0.38 * scale, MUTED, lw - 0.105);
+        }
+
+        let rx = right.x + 0.055;
+        let rw = right.w - 0.11;
+        let waiting = self.task.is_some();
+        text_left(ui, "加入比赛房间", rx, right.y + right.h * 0.105, 0.76 * scale, WHITE, rw);
+
+        text_left(ui, "房间码", rx, right.y + right.h * 0.22, 0.43 * scale, MUTED, rw);
+        self.btn_code = block(right, 0.27, 0.43, 0.055);
+        rounded(ui, self.btn_code, BORDER);
+        let inset = Rect::new(self.btn_code.x + 0.003, self.btn_code.y + 0.003, self.btn_code.w - 0.006, self.btn_code.h - 0.006);
+        rounded(ui, inset, INNER);
+        text_center(ui, if self.code.is_empty() { "点击输入 6 位房间码" } else { &self.code }, self.btn_code,
+            if self.code.is_empty() { 0.47 * scale } else { 0.90 * scale },
+            if self.code.is_empty() { MUTED } else { ACCENT });
+
+        text_left(ui, "选手昵称", rx, right.y + right.h * 0.50, 0.43 * scale, MUTED, rw);
+        self.btn_nick = block(right, 0.55, 0.69, 0.055);
+        rounded(ui, self.btn_nick, INNER);
+        text_center(ui, if self.nick.is_empty() { "点击输入昵称" } else { &self.nick }, self.btn_nick,
+            0.55 * scale, if self.nick.is_empty() { MUTED } else { WHITE });
+
+        let valid = self.code.trim().len() == 6 && !self.nick.trim().is_empty();
+        self.btn_join = block(right, 0.77, 0.91, 0.055);
+        rounded(ui, self.btn_join, if valid && !waiting { ACCENT } else { BORDER });
+        text_center(ui, if waiting { "正在连接…" } else if valid { "加入房间" } else { "请填写房间码和昵称" },
+            self.btn_join, 0.56 * scale, if valid && !waiting { BG } else { MUTED });
+        self.hit_code = !waiting;
+        self.hit_nick = !waiting;
+        self.hit_join = valid && !waiting;
+    }
+
+    fn render_lobby(&mut self, ui: &mut Ui, body: Rect, scale: f32) {
+        let left = Rect::new(body.x, body.y, 0.85, body.h);
+        let right = Rect::new(left.x + left.w + 0.025, body.y, body.w - left.w - 0.025, body.h);
+        rounded(ui, left, PANEL);
+        rounded(ui, right, PANEL);
+
+        let fresh = !self.poll_failed && self.last_state_rt.is_some_and(|rt| self.last_rt - rt < 5.);
+        let (network, network_color) = if fresh { ("已连接", GREEN) } else if self.last_state_rt.is_none() && !self.poll_failed {
+            ("连接中", MUTED)
+        } else { ("正在重连", AMBER) };
+        let network_box = Rect::new(left.x + left.w - 0.29, left.y + left.h * 0.045, 0.25, left.h * 0.09);
+        rounded(ui, network_box, INNER);
+        text_center(ui, network, network_box, 0.40 * scale, network_color);
+
+        let x = left.x + 0.04;
+        let w = left.w - 0.08;
+        let row = |fraction: f32| left.y + left.h * fraction;
+        text_left(ui, &format!("房间 {}", self.code), x, row(0.09), 0.61 * scale, WHITE, w - 0.28);
+        let room = self.room.as_ref();
+        let status = room.map_or("", |r| r.status.as_str());
+        let (phase, phase_color) = match status {
+            "waiting" => ("等待裁判", ACCENT),
+            "countdown" => ("比赛即将开始", AMBER),
+            "playing" => ("比赛进行中", ACCENT),
+            "finished" => ("本轮已结束", GREEN),
+            _ => ("等待房间状态", MUTED),
+        };
+
+        let stage_box = block(left, 0.16, 0.40, 0.04);
+        rounded(ui, stage_box, INNER);
+        let countdown = self.remaining_ms();
+        let second_line = if status == "countdown" {
+            if !fresh || !countdown.is_finite() { "正在同步时间".to_owned() }
+            else if countdown > 0. { format!("{:.0} 秒", (countdown / 1000.).ceil()) }
+            else { "正在进入比赛".to_owned() }
+        } else if let Some(r) = room {
+            format!("轮次 {}", r.round)
+        } else { "正在同步".to_owned() };
+        text_left(ui, phase, stage_box.x + 0.025, row(0.215), 0.44 * scale, phase_color, stage_box.w - 0.05);
+        text_left(ui, &second_line, stage_box.x + 0.025, row(0.32),
+            if status == "countdown" { 0.98 * scale } else { 0.72 * scale }, WHITE, stage_box.w - 0.05);
+
+        text_left(ui, "本轮谱面", x, row(0.455), 0.42 * scale, MUTED, w);
+        let chart = room.and_then(|r| r.chart.as_ref());
+        text_left(ui, chart.map_or("裁判尚未选谱", |c| if c.name.is_empty() { "未命名谱面" } else { c.name.as_str() }),
+            x, row(0.535), 0.67 * scale, WHITE, w);
+        let detail = chart.map(|c| {
+            let level = c.level.as_deref().filter(|s| !s.is_empty()).unwrap_or("难度未知");
+            let charter = c.charter.as_deref().filter(|s| !s.is_empty()).unwrap_or("谱师未提供");
+            format!("{level}  ·  {charter}")
+        }).unwrap_or_else(|| "选谱后自动下载".to_owned());
+        text_left(ui, &detail, x, row(0.61), 0.39 * scale, MUTED, w);
+
+        let key = self.chart_key();
+        let ready = self.ready_path.is_some() && self.ready_key == key && !key.is_empty();
+        let failed = !key.is_empty() && self.failed_key == key;
+        let download_rect = block(left, 0.66, 0.775, 0.04);
+        if let Some(progress) = &self.progress {
+            let received = progress.received.load(Ordering::Relaxed);
+            let total = progress.total.load(Ordering::Relaxed);
+            let importing = progress.importing.load(Ordering::Relaxed);
+            let label = if importing {
+                "正在导入谱面…".to_owned()
+            } else if total > 0 {
+                format!("下载中  {:.0}%", (received as f64 / total as f64 * 100.).clamp(0., 100.))
+            } else {
+                format!("下载中  {:.1} MB", received as f64 / 1_048_576.)
+            };
+            rounded(ui, download_rect, INNER);
+            text_center(ui, &label, download_rect, 0.43 * scale, ACCENT);
+            if total > 0 {
+                let track = Rect::new(download_rect.x, download_rect.y + download_rect.h - 0.006, download_rect.w, 0.004);
+                ui.fill_rect(track, BORDER);
+                let fraction = (received as f64 / total as f64).clamp(0., 1.) as f32;
+                if fraction > 0. {
+                    ui.fill_rect(Rect::new(track.x, track.y, track.w * fraction, track.h), ACCENT);
+                }
+            }
+        } else if !key.is_empty() && !ready && self.dl_task.is_none() {
+            self.btn_download = download_rect;
+            self.hit_download = true;
+            rounded(ui, download_rect, if failed { AMBER } else { ACCENT });
+            text_center(ui, if failed { "下载失败 · 重试" } else { "下载比赛谱面" }, download_rect, 0.43 * scale, BG);
+        } else {
+            rounded(ui, download_rect, INNER);
+            text_center(ui, if ready { "本地谱面已就绪" } else { "等待比赛谱面" }, download_rect, 0.43 * scale, if ready { GREEN } else { MUTED });
+        }
+
+        let self_status = match self.my_player() {
+            Some(p) if p.submitted => {
+                let score = p.score.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".to_owned());
+                let acc = p.acc.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_owned());
+                (format!("{score} 分  ·  {acc}"), GREEN)
+            }
+            _ if room.is_some_and(|r| self.submitted_round == r.round && r.round >= 0) => ("成绩待服务器确认".to_owned(), AMBER),
+            Some(p) if p.ready && ready => ("已确认就绪，请等待裁判".to_owned(), GREEN),
+            _ if ready => ("等待服务器确认就绪".to_owned(), AMBER),
+            _ if failed => ("请重试下载或联系裁判".to_owned(), RED),
+            _ => ("等待准备完成".to_owned(), MUTED),
+        };
+        text_left(ui, "我的状态", x, row(0.835), 0.38 * scale, MUTED, w);
+        text_left(ui, &self_status.0, x, row(0.92), 0.49 * scale, self_status.1, w);
+
+        let players: &[PlayerView] = room.map_or(&[], |r| r.players.as_slice());
+        let total = players.len();
+        let online = players.iter().filter(|p| p.online).count();
+        let ready_n = players.iter().filter(|p| p.ready).count();
+        let submitted = players.iter().filter(|p| p.submitted).count();
+        let rx = right.x + 0.033;
+        let rw = right.w - 0.066;
+        let ry = |fraction: f32| right.y + right.h * fraction;
+        text_left(ui, &format!("选手名单  {total}"), rx, ry(0.09), 0.63 * scale, WHITE, rw);
+        let stat_w = rw / 3.;
+        for (i, (label, value, color)) in [("在线", online, ACCENT), ("就绪", ready_n, GREEN), ("交卷", submitted, AMBER)].iter().enumerate() {
+            let r = Rect::new(rx + i as f32 * stat_w, ry(0.16), stat_w - 0.008, right.h * 0.137);
+            rounded(ui, r, INNER);
+            text_center(ui, &format!("{label} {value}/{total}"), r, 0.37 * scale, *color);
+        }
+
+        let name_w = rw * 0.42;
+        let state_w = rw * 0.23;
+        let score_x = rx + name_w + state_w;
+        let score_w = rw - name_w - state_w;
+        text_left(ui, "选手", rx + 0.01, ry(0.345), 0.37 * scale, MUTED, name_w - 0.02);
+        text_left(ui, "状态", rx + name_w, ry(0.345), 0.37 * scale, MUTED, state_w);
+        text_left(ui, "分数 / ACC", score_x, ry(0.345), 0.35 * scale, MUTED, score_w);
+
+        let mut sorted: Vec<&PlayerView> = players.iter().collect();
+        sorted.sort_by(|a, b| roster_order(a, b));
+        let available = right.h * 0.445;
+        let per_page = ((available / (0.095 * scale)).floor() as usize).clamp(1, 8);
+        self.roster_pages = total.div_ceil(per_page).max(1);
+        self.roster_page = self.roster_page.min(self.roster_pages - 1);
+        let row_h = available / per_page as f32;
+        if sorted.is_empty() {
+            text_center(ui, "等待选手加入", block(right, 0.38, 0.82, 0.033), 0.5 * scale, MUTED);
+        }
+        for (i, p) in sorted.iter().skip(self.roster_page * per_page).take(per_page).enumerate() {
+            let yy = ry(0.38) + i as f32 * row_h;
+            let is_me = p.id == self.player_id;
+            let r = Rect::new(rx, yy, rw, row_h - 0.005);
+            rounded(ui, r, if is_me { BORDER } else { INNER });
+            let name = if is_me { format!("{}（我）", p.name) } else { p.name.clone() };
+            text_left(ui, &name, rx + 0.009, yy + r.h * 0.5, 0.43 * scale, if is_me { ACCENT } else { WHITE }, name_w - 0.019);
+            let (label, color) = player_status(p);
+            text_left(ui, label, rx + name_w, yy + r.h * 0.5, 0.36 * scale, color, state_w - 0.01);
+            if p.submitted {
+                let score = p.score.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".to_owned());
+                let acc = p.acc.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_owned());
+                text_left(ui, &score, score_x, yy + r.h * 0.26, 0.42 * scale, WHITE, score_w - 0.006);
+                text_left(ui, &acc, score_x, yy + r.h * 0.75, 0.33 * scale, MUTED, score_w - 0.006);
+            } else {
+                text_left(ui, "—", score_x, yy + r.h * 0.5, 0.41 * scale, MUTED, score_w);
+            }
+        }
+        let pager_h = right.h * 0.10;
+        let pager_y = ry(0.87);
+        let nav_w = 0.22;
+        self.btn_prev = Rect::new(rx, pager_y, nav_w, pager_h);
+        self.btn_next = Rect::new(rx + rw - nav_w, pager_y, nav_w, pager_h);
+        rounded(ui, self.btn_prev, if self.roster_page > 0 { BORDER } else { INNER });
+        rounded(ui, self.btn_next, if self.roster_page + 1 < self.roster_pages { BORDER } else { INNER });
+        text_center(ui, "上一页", self.btn_prev, 0.39 * scale, if self.roster_page > 0 { WHITE } else { MUTED });
+        text_center(ui, "下一页", self.btn_next, 0.39 * scale, if self.roster_page + 1 < self.roster_pages { WHITE } else { MUTED });
+        text_center(ui, &format!("{}/{}", self.roster_page + 1, self.roster_pages), Rect::new(rx + nav_w, pager_y, rw - 2. * nav_w, pager_h), 0.44 * scale, MUTED);
+    }
+}
+
+#[cfg(test)]
+mod competition_ui_tests {
+    use super::*;
+
+    #[test]
+    fn submitted_players_sort_by_score_without_promoting_unsubmitted() {
+        let mut players = [
+            PlayerView { id: "waiting".into(), score: Some(999999.), ..Default::default() },
+            PlayerView { id: "low".into(), submitted: true, score: Some(800000.), ..Default::default() },
+            PlayerView { id: "high".into(), submitted: true, score: Some(970000.), ..Default::default() },
+            PlayerView { id: "missing".into(), submitted: true, ..Default::default() },
+            PlayerView { id: "waiting2".into(), ..Default::default() },
+        ];
+        players.sort_by(roster_order);
+        assert_eq!(players.map(|p| p.id), ["high", "low", "missing", "waiting", "waiting2"].map(str::to_owned));
+    }
+
+    #[test]
+    fn status_prioritizes_submission_and_connection() {
+        let mut p = PlayerView { ready: true, ..Default::default() };
+        assert_eq!(player_status(&p).0, "离线");
+        p.online = true;
+        assert_eq!(player_status(&p).0, "已就绪");
+        p.submitted = true;
+        p.online = false;
+        assert_eq!(player_status(&p).0, "已提交");
     }
 }

@@ -1,0 +1,86 @@
+name: Android Competition APK
+
+on:
+  push:
+    branches:
+      - android/competition-ui
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      NDK_VERSION: "27.2.12479018"
+      BUILD_TOOLS_VERSION: "35.0.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Android and Rust targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION" >> "$GITHUB_PATH"
+          rustup show
+          rustup target add aarch64-linux-android
+          cargo +stable install cargo-ndk --locked
+          rustc --version
+
+      - name: Compile arm64 native library
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo ndk -t arm64-v8a build --release --locked -p phira 2>&1 | tee android-build.log
+          test -s target/aarch64-linux-android/release/libphira.so
+          readelf -h target/aarch64-linux-android/release/libphira.so
+
+      - name: Package the existing competition Android shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          curl --fail --location --retry 3 \
+            https://github.com/PraviDrror04/phira-competition/releases/download/v0.8.3-comp5/Phiraccb-v0.8.3-comp5.apk \
+            --output "$RUNNER_TEMP/base.apk"
+          python3 build/repack-competition-apk.py "$RUNNER_TEMP/base.apk" \
+            target/aarch64-linux-android/release/libphira.so "$RUNNER_TEMP/unsigned.apk"
+          zipalign -P 16 -f 4 "$RUNNER_TEMP/unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+          # Test signing key, independent of the existing distribution signature.
+          keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/competition-test.jks" \
+            -storepass android -keypass android -alias competition-test \
+            -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Phiraccb Test Build"
+          apksigner sign --ks "$RUNNER_TEMP/competition-test.jks" \
+            --ks-pass pass:android --key-pass pass:android --ks-key-alias competition-test \
+            --out dist/Phiraccb-competition-ui-arm64-test.apk "$RUNNER_TEMP/aligned.apk"
+          apksigner verify --verbose --print-certs dist/Phiraccb-competition-ui-arm64-test.apk
+          zipalign -c -P 16 4 dist/Phiraccb-competition-ui-arm64-test.apk
+          aapt dump badging dist/Phiraccb-competition-ui-arm64-test.apk | tee dist/apk-info.txt
+          grep -q "package: name='org.flos.phiraccb'" dist/apk-info.txt
+          git rev-parse HEAD > dist/source-commit.txt
+          git archive --format=zip --prefix=phiraccb/ HEAD -o dist/Phiraccb-competition-ui-source.zip
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Upload Android APK and corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phiraccb-competition-ui-android
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-log
+          path: android-build.log
+          if-no-files-found: ignore
